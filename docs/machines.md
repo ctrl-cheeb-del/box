@@ -295,6 +295,31 @@ because stacks die when it sleeps/reboots, and macOS compresses memory before sw
   ancestor, only in directories that have a `.dev/*/dev.pid`. Try `reap-idle-dev-stacks --dry-run`; tune with
   `IDLE_HOURS=`. Logs: `journalctl --user -u reap-idle-dev-stacks`.
 
+## One dev stack froze skynet (2026-11-28)
+
+Symptom: `box status all` said skynet was unreachable. Ping worked and ports 22/3389/24873 accepted connections,
+but SSH never sent its banner and the proxy never answered, so Claude on jarvis and air failed too. An SSH with
+`ConnectTimeout=240` got in after about 4 minutes: RAM 38/39 GB, swap 27/27 GB, load 109.
+- Cause: one thread (`t3/seo-topic-picks-win-a-question`) ran a stress loop that called `bun clone-creator <name>
+  --memory` about 95 times against its local Convex. Its `.convex/local` database reached 6.4 GB and its
+  `convex-local-backend` 17.9 GB RSS (unit peak 23.5 GB). The kernel OOM killer only killed a 3.7 GB `tsc` elsewhere.
+  Killing that one backend PID fixed the box with no reboot, and no thread died.
+- Why nothing caught it: `bun dev --detach` stacks are `revnu-dev-<worktree>.service` units in `app.slice`, outside
+  `app-t3code-agents.slice` and its memory cap, with no limits of their own. The heavy-check queue only decides when
+  finite checks start. systemd-oomd watched only memory pressure on `user@1000` (50%/20s) and never fired. Nothing
+  watched swap.
+- Fix: `memory/install` (run by `box update` on the Linux boxes) adds two drop-ins:
+  - `~/.config/systemd/user/revnu-dev-.service.d/90-box-memory.conf`: every dev stack gets `MemoryHigh=10G`,
+    `MemoryMax=12G`, `MemorySwapMax=2G`, `ManagedOOMSwap=kill`. The name prefix also covers transient
+    `systemd-run` units (verified), so it works for every revnu2 checkout, old or new. A runaway stack is now
+    OOM-killed alone. Normal stacks peak at 5-9 GB.
+  - `~/.config/systemd/user/app-t3code-agents.slice.d/91-box-oomd.conf`: `ManagedOOMSwap=kill`.
+  - With these, when swap is over 90% full, oomd kills whichever agent scope or dev stack uses the most swap. It's
+    not set on all of `user@1000`, so it can never pick `t3code.service` (every thread) or GNOME. Check with `oomctl`
+    ("Swap Monitored CGroups"). Already-running stacks get the limits at install via `set-property --runtime`.
+- Recovering next time: if SSH times out during the banner exchange, retry with `-o ConnectTimeout=240` before
+  hard power cycling, then `ps -eo pid,rss,args --sort=-rss | head` and kill the top offender.
+
 ## Second box: jarvis (2026-10-02)
 
 Dell Precision 5550 laptop (12 threads, 30 GB, 937 GB), Ubuntu 26.04, user `art`, `ssh jarvis` (home network
