@@ -60,8 +60,9 @@ def duration(seconds):
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
-def available_gib():
+def available_gib(required=0):
     global MEMORY_NOTE
+    MEMORY_NOTE = ""
     if sys.platform == "darwin":
         # 1 normal, 2 warn, 4 critical. A busy Mac sits at warn for hours, and the page
         # count below already shrinks then, so only critical pauses admission.
@@ -78,7 +79,7 @@ def available_gib():
         raise RuntimeError("heavy-check supports Linux and macOS")
     for line in Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
-            return min(int(line.split()[1]) / 1048576, cgroup_available_gib())
+            return min(int(line.split()[1]) / 1048576, cgroup_available_gib(required=required))
     raise RuntimeError("MemAvailable missing from /proc/meminfo")
 
 
@@ -93,11 +94,14 @@ def reclaimable_bytes(directory):
     return 0
 
 
-def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
-    """Respect every ancestor limit; host MemAvailable can hide cgroup reclaim."""
+def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup"), required=0):
+    """Respect every ancestor limit; host MemAvailable can hide cgroup reclaim. A cap on the
+    caller's own cgroup smaller than the need could never admit the job, and it already confines
+    it, so it is left to the box and the looser ancestors (REV-7036)."""
+    global MEMORY_NOTE
     try:
         group = next(line[3:] for line in membership.read_text().splitlines() if line.startswith("0::"))
-        directory = root / group.lstrip("/")
+        directory = leaf = root / group.lstrip("/")
         limits = []
         while directory == root or root in directory.parents:
             if not (directory / "memory.current").exists():
@@ -105,8 +109,13 @@ def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/sel
             used = max(0, int((directory / "memory.current").read_text()) - reclaimable_bytes(directory))
             for name in ("memory.high", "memory.max"):
                 value = (directory / name).read_text().strip()
-                if value != "max":
-                    limits.append(max(0, int(value) - used) / 1073741824)
+                if value == "max":
+                    continue
+                if directory == leaf and int(value) / 1073741824 < required:
+                    MEMORY_NOTE = (f"this cgroup's {name} of {int(value) / 1073741824:.1f} GiB is below the need "
+                                   "and caps the job itself, so the box's memory decides")
+                    continue
+                limits.append(max(0, int(value) - used) / 1073741824)
             if directory == root:
                 break
             directory = directory.parent
@@ -578,11 +587,11 @@ def work(job_id):
                 running = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]
                 # Account for a newly admitted job before its RSS has grown.
                 young = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running' AND started>?", (time.time() - 10,)).fetchone()[0]
-                available = available_gib()
                 # With no queued job running, nothing else of ours can grow into the headroom,
                 # so the lone job only needs its own working memory.
                 required = (config["headroom_gib"] + config["reserve_gib"] * (1 + young) if running
                             else config["idle_gib"])
+                available = available_gib(required)
                 pressure = pressure_blocks(config)
                 enough = available >= required and not pressure
                 same_checkout = db.execute("SELECT 1 FROM jobs WHERE state='running' AND cwd=?", (job["cwd"],)).fetchone()

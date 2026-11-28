@@ -495,6 +495,26 @@ class QueueMetadataTests(unittest.TestCase):
         (leaf.parent / "memory.current").write_text(str(13 * 1073741824))
         self.assertEqual(self.queue.cgroup_available_gib(root, membership), 0)
 
+    def test_own_cgroup_cap_below_the_need_leaves_the_box_to_decide(self):
+        # regression: REV-7036 under systemd-run --scope -p MemoryMax=8G a job needing 10 GiB
+        # read "8.0 GiB free" forever while the box had 34 GiB available
+        root = self.queue.ROOT / "cgroup"
+        leaf = root / "app" / "run-1.scope"
+        leaf.mkdir(parents=True)
+        gib = 1073741824
+        for directory, current, high, maximum in ((leaf.parent, 6, 26, "max"), (leaf, 0, "max", 8)):
+            (directory / "memory.current").write_text(str(current * gib))
+            (directory / "memory.high").write_text(str(high if high == "max" else high * gib))
+            (directory / "memory.max").write_text(str(maximum if maximum == "max" else maximum * gib))
+        membership = self.queue.ROOT / "membership"
+        membership.write_text("0::/app/run-1.scope\n")
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=10), 20)
+        self.assertIn("memory.max of 8.0 GiB is below the need", self.queue.MEMORY_NOTE)
+        # A cap that fits the need still gates, and a small cap on an ancestor always does.
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=6), 8)
+        (leaf.parent / "memory.high").write_text(str(9 * gib))
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=10), 3)
+
     def test_inactive_file_cache_is_not_counted_as_used(self):
         # regression: REV-6902 22 GiB of a slice's memory.current was inactive file cache, so a
         # check queued 14 min at "4.9 GiB free" on a box with 33 GiB available
