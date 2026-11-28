@@ -224,6 +224,34 @@ class QueueTests(unittest.TestCase):
         self.config.write_text(json.dumps({"slots": 2, "reserve_gib": 1000000, "headroom_gib": 1000000, "idle_gib": 0, "io_full_pct": 100, "memory_full_pct": 100}))
         self.assertEqual(self.cli("run", "--", sys.executable, "-c", "print('ran')").stdout.strip(), "ran")
 
+    def test_install_needs_no_slot_or_check_memory_but_keeps_the_checkout_rule(self):
+        # regression: REV-6590 six installs sat queued at "9.8 GiB free, 10.0 needed" and timed out
+        self.config.write_text(json.dumps({"slots": 1, "reserve_gib": 1000000, "headroom_gib": 0, "idle_gib": 0,
+                                           "light_gib": 0, "io_full_pct": 100, "memory_full_pct": 100}))
+        fake_bun = self.root / "bun"
+        fake_bun.write_text(f"#!{sys.executable}\nimport sys\nprint('installed', *sys.argv[1:])\n")
+        fake_bun.chmod(0o755)
+        holder = self.submit("import time; time.sleep(30)")
+        self.wait(lambda: self.jobs()[holder]["state"] == "running")
+        check = self.root / "check"
+        check.mkdir()
+        blocked = self.submit("raise SystemExit('a check must not start')", check)
+        self.wait(lambda: "slots full (1/1)" in self.cli("logs", blocked).stdout)
+        install = self.root / "install"
+        install.mkdir()
+        result = self.cli("bun", "--", str(fake_bun), "install", "--frozen-lockfile", cwd=install)
+        self.assertEqual(result.stdout.strip(), "installed install --frozen-lockfile")
+        self.assertEqual(self.jobs()[blocked]["state"], "queued")
+        same = subprocess.Popen([sys.executable, str(QUEUE), "bun", "--", str(fake_bun), "install"], cwd=self.root,
+                                env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: same.poll() is None and same.kill())
+        waiting = self.wait(lambda: next((j for j in self.jobs().values() if j["submitter"] == same.pid), None))
+        self.ids.append(waiting["id"])
+        self.wait(lambda: "light job, needs no slot" in self.cli("logs", waiting["id"]).stdout
+                  and "same cwd already running" in self.cli("logs", waiting["id"]).stdout)
+        self.cli("cancel", holder)
+        self.assertEqual(self.finished(waiting["id"])["code"], 0)
+
     def test_submitted_job_outlives_its_submitter(self):
         self.configure(reserve=1000000)
         job = self.submit("pass")
