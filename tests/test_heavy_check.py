@@ -224,6 +224,34 @@ class QueueTests(unittest.TestCase):
         self.config.write_text(json.dumps({"slots": 2, "reserve_gib": 1000000, "headroom_gib": 1000000, "idle_gib": 0, "io_full_pct": 100, "memory_full_pct": 100}))
         self.assertEqual(self.cli("run", "--", sys.executable, "-c", "print('ran')").stdout.strip(), "ran")
 
+    def test_install_needs_no_slot_or_check_memory_but_keeps_the_checkout_rule(self):
+        # regression: REV-6590 six installs sat queued at "9.8 GiB free, 10.0 needed" and timed out
+        self.config.write_text(json.dumps({"slots": 1, "reserve_gib": 1000000, "headroom_gib": 0, "idle_gib": 0,
+                                           "light_gib": 0, "io_full_pct": 100, "memory_full_pct": 100}))
+        fake_bun = self.root / "bun"
+        fake_bun.write_text(f"#!{sys.executable}\nimport sys\nprint('installed', *sys.argv[1:])\n")
+        fake_bun.chmod(0o755)
+        holder = self.submit("import time; time.sleep(30)")
+        self.wait(lambda: self.jobs()[holder]["state"] == "running")
+        check = self.root / "check"
+        check.mkdir()
+        blocked = self.submit("raise SystemExit('a check must not start')", check)
+        self.wait(lambda: "slots full (1/1)" in self.cli("logs", blocked).stdout)
+        install = self.root / "install"
+        install.mkdir()
+        result = self.cli("bun", "--", str(fake_bun), "install", "--frozen-lockfile", cwd=install)
+        self.assertEqual(result.stdout.strip(), "installed install --frozen-lockfile")
+        self.assertEqual(self.jobs()[blocked]["state"], "queued")
+        same = subprocess.Popen([sys.executable, str(QUEUE), "bun", "--", str(fake_bun), "install"], cwd=self.root,
+                                env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: same.poll() is None and same.kill())
+        waiting = self.wait(lambda: next((j for j in self.jobs().values() if j["submitter"] == same.pid), None))
+        self.ids.append(waiting["id"])
+        self.wait(lambda: "light job, needs no slot" in self.cli("logs", waiting["id"]).stdout
+                  and "same cwd already running" in self.cli("logs", waiting["id"]).stdout)
+        self.cli("cancel", holder)
+        self.assertEqual(self.finished(waiting["id"])["code"], 0)
+
     def test_submitted_job_outlives_its_submitter(self):
         self.configure(reserve=1000000)
         job = self.submit("pass")
@@ -495,6 +523,41 @@ class QueueMetadataTests(unittest.TestCase):
         (leaf.parent / "memory.current").write_text(str(13 * 1073741824))
         self.assertEqual(self.queue.cgroup_available_gib(root, membership), 0)
 
+    def test_own_cgroup_cap_below_the_need_leaves_the_box_to_decide(self):
+        # regression: REV-7036 under systemd-run --scope -p MemoryMax=8G a job needing 10 GiB
+        # read "8.0 GiB free" forever while the box had 34 GiB available
+        root = self.queue.ROOT / "cgroup"
+        leaf = root / "app" / "run-1.scope"
+        leaf.mkdir(parents=True)
+        gib = 1073741824
+        for directory, current, high, maximum in ((leaf.parent, 6, 26, "max"), (leaf, 0, "max", 8)):
+            (directory / "memory.current").write_text(str(current * gib))
+            (directory / "memory.high").write_text(str(high if high == "max" else high * gib))
+            (directory / "memory.max").write_text(str(maximum if maximum == "max" else maximum * gib))
+        membership = self.queue.ROOT / "membership"
+        membership.write_text("0::/app/run-1.scope\n")
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=10), 20)
+        self.assertIn("memory.max of 8.0 GiB is below the need", self.queue.MEMORY_NOTE)
+        # A cap that fits the need still gates, and a small cap on an ancestor always does.
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=6), 8)
+        (leaf.parent / "memory.high").write_text(str(9 * gib))
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership, required=10), 3)
+
+    def test_inactive_file_cache_is_not_counted_as_used(self):
+        # regression: REV-6902 22 GiB of a slice's memory.current was inactive file cache, so a
+        # check queued 14 min at "4.9 GiB free" on a box with 33 GiB available
+        root = self.queue.ROOT / "cgroup"
+        leaf = root / "agents"
+        leaf.mkdir(parents=True)
+        gib = 1073741824
+        (leaf / "memory.current").write_text(str(22 * gib))
+        (leaf / "memory.high").write_text(str(27 * gib))
+        (leaf / "memory.max").write_text("max")
+        (leaf / "memory.stat").write_text(f"anon {3 * gib}\nactive_file {gib}\ninactive_file {18 * gib}\n")
+        membership = self.queue.ROOT / "membership"
+        membership.write_text("0::/agents\n")
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership), 23)
+
     def test_pressure_blocks_and_missing_psi(self):
         root = self.queue.ROOT / "pressure"
         root.mkdir()
@@ -625,12 +688,15 @@ class WiringTests(unittest.TestCase):
             for args in (["run", "check"], ["run", "--silent", "typecheck:scripts"],
                          ["--cwd", "/project", "run", "build"], ["run", "--filter", "*", "test"],
                          ["test"], ["test", "--timeout", "5000"], ["x", "tsc", "-b"], ["check"], ["build"], ["install"], ["install", "--frozen-lockfile"], ["run", "tsc", "--noEmit"],
-                         ["node_modules/typescript7/bin/tsc", "--noEmit"], ["scripts/tsc-first-cause.ts"]):
+                         ["node_modules/typescript7/bin/tsc", "--noEmit"], ["scripts/tsc-first-cause.ts"],
+                         ["specs/paced-email/check.ts"]):
                 with self.subTest(args=args):
                     self.assertTrue(module.heavy_bun(args))
             for args in (["--version"], ["run", "dev"], ["run", "lint"],
                          ["scripts/small.ts"], ["test", "unit.test.ts"],
-                         ["test", "-t", "one test"], ["run", "check", "--help"]):
+                         ["test", "-t", "one test"], ["run", "check", "--help"],
+                         # regression: REV-6979 a 50 ms `--table` print waited minutes behind full checks
+                         ["specs/wake-fire/check.ts", "--table"], ["specs/paced-email/check.ts", "--guarantees"]):
                 with self.subTest(args=args):
                     self.assertFalse(module.heavy_bun(args))
 

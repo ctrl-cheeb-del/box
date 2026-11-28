@@ -25,8 +25,14 @@ native `bun build`, full `bun test`, and `bunx tsc` / `bun x tsc`.
 This works for **existing and future worktrees, and other projects**, without
 editing their package files or committing a wrapper to each repository.
 
-Dependency writes (`bun install`/`i`, `add`, `remove`, `update`) and direct `check.ts` /
-`tsc-first-cause.ts` invocations also queue. With `--npx` installed, `npx tsc` queues too.
+Direct `check.ts` / `tsc-first-cause.ts` invocations also queue, except a `check.ts` given
+`--table` or `--guarantees` (revnu2's `specs/*/check.ts` print those in milliseconds; a full model
+run can peak at 6 GiB). With `--npx` installed, `npx tsc` queues too.
+
+Dependency writes (`bun install`/`i`, `add`, `remove`, `update`) queue as **light** jobs: one peaks
+near 25 MB RSS, so it takes no slot, doesn't wait behind queued checks and needs only `light_gib`
+(2 GiB) available. It still waits for a job running in the same checkout (a check reading
+`node_modules`, or another install) and for the pressure gates below.
 
 A project whose check queues its own heavy half lists it in `package.json`
 `heavyCheck.selfQueued`, by script name (`"check"`) and by the file that script runs
@@ -112,7 +118,11 @@ so the first job needs only `idle_gib` (6 GiB). That is what stops the queue sta
 at 8 GiB free with nothing running. This is an admission
 check, **not a hard memory limit**; a command can still exceed the estimate and
 unrelated processes can consume memory after admission. Linux uses the smaller of `MemAvailable` and memory remaining before any ancestor
-cgroup `memory.high`/`memory.max` limit. New admissions also wait when Linux PSI
+cgroup `memory.high`/`memory.max` limit. A cgroup's use is `memory.current` minus its inactive file
+cache, which the kernel drops before a limit bites (on jarvis that cache once made a 33 GiB-available
+box read 4.9 GiB free). A cap on the caller's own cgroup that is smaller than the need (`systemd-run
+--scope -p MemoryMax=8G`) could never admit the job and already confines it, so it is set aside and
+the progress line says so; the need is still checked against the box and every ancestor. New admissions also wait when Linux PSI
 reports full I/O stalls above 20% or full memory stalls above 5% over ten seconds.
 These gates pause admission even if no queued job is running. macOS estimates reclaimable memory from free, inactive, and speculative VM pages,
 and pauses admission only at critical memory pressure (a busy Mac sits at "warn" for
@@ -122,7 +132,7 @@ already-running, unwrapped processes.
 Configure `~/.config/box/heavy-check.json` (changes affect the next admission):
 
 ```json
-{"slots": 2, "reserve_gib": 6, "headroom_gib": 4, "idle_gib": 6, "io_full_pct": 20, "memory_full_pct": 5}
+{"slots": 2, "reserve_gib": 6, "headroom_gib": 4, "idle_gib": 6, "light_gib": 2, "io_full_pct": 20, "memory_full_pct": 5}
 ```
 
 Queue metadata, slot locks, and background logs live in

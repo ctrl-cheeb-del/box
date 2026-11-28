@@ -17,7 +17,8 @@ import shlex
 
 ROOT = Path(os.environ.get("HEAVY_CHECK_STATE", Path.home() / ".local/state/box/heavy-check")).absolute()
 CONFIG = Path(os.environ.get("HEAVY_CHECK_CONFIG", Path.home() / ".config/box/heavy-check.json")).absolute()
-DEFAULTS = {"slots": 2, "reserve_gib": 6, "headroom_gib": 4, "idle_gib": 6, "io_full_pct": 20, "memory_full_pct": 5}
+DEFAULTS = {"slots": 2, "reserve_gib": 6, "headroom_gib": 4, "idle_gib": 6, "light_gib": 2,
+            "io_full_pct": 20, "memory_full_pct": 5}
 STOP = None
 SIGNALS = {signal.SIGINT, signal.SIGTERM}
 HEARTBEAT = 30
@@ -33,7 +34,7 @@ def settings():
     config = DEFAULTS | (json.loads(CONFIG.read_text()) if CONFIG.exists() else {})
     if not isinstance(config["slots"], int) or not 1 <= config["slots"] <= 32:
         raise ValueError("slots must be an integer from 1 to 32")
-    for key in ("reserve_gib", "headroom_gib", "idle_gib", "io_full_pct", "memory_full_pct"):
+    for key in ("reserve_gib", "headroom_gib", "idle_gib", "light_gib", "io_full_pct", "memory_full_pct"):
         if not isinstance(config[key], (int, float)) or config[key] < 0:
             raise ValueError(f"{key} must be a nonnegative number")
     return config
@@ -60,8 +61,9 @@ def duration(seconds):
     return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
-def available_gib():
+def available_gib(required=0):
     global MEMORY_NOTE
+    MEMORY_NOTE = ""
     if sys.platform == "darwin":
         # 1 normal, 2 warn, 4 critical. A busy Mac sits at warn for hours, and the page
         # count below already shrinks then, so only critical pauses admission.
@@ -78,24 +80,43 @@ def available_gib():
         raise RuntimeError("heavy-check supports Linux and macOS")
     for line in Path("/proc/meminfo").read_text().splitlines():
         if line.startswith("MemAvailable:"):
-            return min(int(line.split()[1]) / 1048576, cgroup_available_gib())
+            return min(int(line.split()[1]) / 1048576, cgroup_available_gib(required=required))
     raise RuntimeError("MemAvailable missing from /proc/meminfo")
 
 
-def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
-    """Respect every ancestor limit; host MemAvailable can hide cgroup reclaim."""
+def reclaimable_bytes(directory):
+    """Inactive file cache, which the kernel drops before a cgroup limit bites (REV-6902)."""
+    try:
+        for line in (directory / "memory.stat").read_text().splitlines():
+            if line.startswith("inactive_file "):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup"), required=0):
+    """Respect every ancestor limit; host MemAvailable can hide cgroup reclaim. A cap on the
+    caller's own cgroup smaller than the need could never admit the job, and it already confines
+    it, so it is left to the box and the looser ancestors (REV-7036)."""
+    global MEMORY_NOTE
     try:
         group = next(line[3:] for line in membership.read_text().splitlines() if line.startswith("0::"))
-        directory = root / group.lstrip("/")
+        directory = leaf = root / group.lstrip("/")
         limits = []
         while directory == root or root in directory.parents:
             if not (directory / "memory.current").exists():
                 break
-            current = int((directory / "memory.current").read_text())
+            used = max(0, int((directory / "memory.current").read_text()) - reclaimable_bytes(directory))
             for name in ("memory.high", "memory.max"):
                 value = (directory / name).read_text().strip()
-                if value != "max":
-                    limits.append(max(0, int(value) - current) / 1073741824)
+                if value == "max":
+                    continue
+                if directory == leaf and int(value) / 1073741824 < required:
+                    MEMORY_NOTE = (f"this cgroup's {name} of {int(value) / 1073741824:.1f} GiB is below the need "
+                                   "and caps the job itself, so the box's memory decides")
+                    continue
+                limits.append(max(0, int(value) - used) / 1073741824)
             if directory == root:
                 break
             directory = directory.parent
@@ -185,7 +206,8 @@ def database():
         columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
         for name, kind in {"uid": "INTEGER", "submitter": "INTEGER", "environment": "TEXT", "cancel_reason": "TEXT",
                            "cancel_pid": "INTEGER", "cancel_signal": "INTEGER",
-                           "cancel_at": "REAL", "recovery_reason": "TEXT", "caller_identity": "TEXT"}.items():
+                           "cancel_at": "REAL", "recovery_reason": "TEXT", "caller_identity": "TEXT",
+                           "light": "INTEGER"}.items():
             if name not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
         yield db
@@ -292,6 +314,20 @@ def self_queued(args, script, file=False):
     return False
 
 
+DEPENDENCY_WRITES = {"install", "i", "update", "add", "remove"}
+
+
+def light_bun(args):
+    """A dependency write peaks near 25 MB RSS; it queues only for the same-checkout rule and the
+    pressure gates, never for a slot or a check's memory (REV-6590)."""
+    words = positional(args)
+    return bool(words) and words[0] in DEPENDENCY_WRITES
+
+
+# revnu2's specs/*/check.ts print these lists in milliseconds; a full model run can take 6 GiB (REV-6979).
+PRINT_ONLY_FLAGS = {"--table", "--guarantees"}
+
+
 def heavy_bun(args):
     """Recognize full checks without requiring each checkout to carry wrappers."""
     if any(arg in ("--help", "-h", "--version", "-v") for arg in args):
@@ -304,7 +340,7 @@ def heavy_bun(args):
         if len(words) > 1 and self_queued(args, words[1]):
             return False
         return len(words) > 1 and words[1].split(":", 1)[0] in {"check", "typecheck", "build", "test", "tsc"}
-    if command in {"install", "i", "update", "add", "remove"}:
+    if command in DEPENDENCY_WRITES:
         return True
     if command == "test":
         # A named file or test-name filter is a targeted test; let it run freely.
@@ -312,6 +348,8 @@ def heavy_bun(args):
     if command == "x":
         return len(words) > 1 and words[1].split("@", 1)[0] == "tsc"
     if Path(command).name in {"check.ts", "tsc-first-cause.ts", "tsc", "tsc.js"}:
+        if PRINT_ONLY_FLAGS.intersection(args):
+            return False
         return not self_queued(args, command, file=True)
     if self_queued(args, command):
         return False
@@ -394,26 +432,34 @@ def describe(job, now):
 
 
 def queue_notice(db, job, config, available, required, now, limit, pressure=()):
-    queued = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").fetchall()
-    running = db.execute("SELECT * FROM jobs WHERE state='running' ORDER BY started,id").fetchall()
-    eligible = [q for q in queued if not any(r["cwd"] == q["cwd"] for r in running)]
+    light = bool(job["light"])
+    queued = [q for q in db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id")
+              if bool(q["light"]) == light]
+    everything = db.execute("SELECT * FROM jobs WHERE state='running' ORDER BY started,id").fetchall()
+    running = [r for r in everything if not r["light"]]
+    same_cwd = [r for r in everything if r["cwd"] == job["cwd"]]
+    eligible = [q for q in queued if not any(r["cwd"] == q["cwd"] for r in everything)]
     position = next(i + 1 for i, q in enumerate(queued) if q["id"] == job["id"])
     gates = list(pressure)
-    if any(r["cwd"] == job["cwd"] for r in running):
+    if same_cwd:
         gates.append("same cwd already running")
-    if any(q["id"] == job["id"] for q in eligible) and eligible[0]["id"] != job["id"]:
+    if not light and any(q["id"] == job["id"] for q in eligible) and eligible[0]["id"] != job["id"]:
         gates.append("eligible jobs ahead")
-    if len(running) >= config["slots"]:
+    if not light and len(running) >= config["slots"]:
         gates.append(f"slots full ({len(running)}/{config['slots']})")
     if available < required:
         gates.append("memory")
-    ahead = [*running, *queued[:position - 1]]
+    if light:
+        ahead = same_cwd
+    else:
+        ahead = [*running, *(r for r in same_cwd if r["light"]), *queued[:position - 1]]
     snapshot = (position, tuple(other["id"] for other in ahead), tuple(gates))
     memory = f"memory {available:.1f} GiB free, {required:.1f} GiB needed" + (f" ({MEMORY_NOTE})" if MEMORY_NOTE else "")
     waited = now - job["created"]
     deadline = (f"gives up in {duration(max(0, limit - waited))} (HEAVY_CHECK_MAX_WAIT={limit:g}s)" if limit
                 else "no max wait (HEAVY_CHECK_MAX_WAIT=0)")
-    line = (f"waiting {duration(waited)}; place {position} of {len(queued)} queued; "
+    line = (f"waiting {duration(waited)}; " + ("light job, needs no slot; " if light else "")
+            + f"place {position} of {len(queued)} queued; "
             f"ahead: {'; '.join(describe(other, now) for other in ahead) or 'nobody'}; "
             f"{memory}; blocked by: {', '.join(gates) or 'nothing, starting'}; {deadline}")
     return snapshot, line, ahead
@@ -561,25 +607,32 @@ def work(job_id):
                 if job["cancel"]:
                     state, code = "cancelled", 130
                     break
-                first = db.execute("""SELECT q.id FROM jobs q WHERE q.state='queued'
+                light = bool(job["light"])
+                first = db.execute("""SELECT q.id FROM jobs q WHERE q.state='queued' AND COALESCE(q.light,0)=0
                     AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.state='running' AND r.cwd=q.cwd)
                     ORDER BY q.created,q.id LIMIT 1""").fetchone()
-                running = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]
+                running = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running' AND COALESCE(light,0)=0").fetchone()[0]
                 # Account for a newly admitted job before its RSS has grown.
-                young = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running' AND started>?", (time.time() - 10,)).fetchone()[0]
-                available = available_gib()
+                young = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running' AND COALESCE(light,0)=0 AND started>?",
+                                   (time.time() - 10,)).fetchone()[0]
                 # With no queued job running, nothing else of ours can grow into the headroom,
                 # so the lone job only needs its own working memory.
-                required = (config["headroom_gib"] + config["reserve_gib"] * (1 + young) if running
-                            else config["idle_gib"])
+                if light:
+                    required = config["light_gib"]
+                elif running:
+                    required = config["headroom_gib"] + config["reserve_gib"] * (1 + young)
+                else:
+                    required = config["idle_gib"]
+                available = available_gib(required)
                 pressure = pressure_blocks(config)
                 enough = available >= required and not pressure
                 same_checkout = db.execute("SELECT 1 FROM jobs WHERE state='running' AND cwd=?", (job["cwd"],)).fetchone()
-                if first and first["id"] == job_id and enough and not same_checkout and running < config["slots"]:
+                turn = light or (first and first["id"] == job_id and running < config["slots"])
+                if turn and enough and not same_checkout:
                     # The count above is the real limit. The lock files only keep workers from
                     # older installs, which count by lock, from over-admitting beside us; a lock
                     # held by a stray process must not stop the line.
-                    for number in range(config["slots"]):
+                    for number in range(0 if light else config["slots"]):
                         candidate = open(ROOT / f"slot-{number}.lock", "a+")
                         try:
                             fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -587,7 +640,7 @@ def work(job_id):
                             break
                         except BlockingIOError:
                             candidate.close()
-                    if slot is None:
+                    if slot is None and not light:
                         print(f"[heavy-check {job_id}] every slot lock is held but only {running} of "
                               f"{config['slots']} jobs run; ignoring stray lock holders", file=sys.stderr, flush=True)
                     env = os.environ | {"HEAVY_CHECK_JOB": job_id, "HEAVY_CHECK_STATE": str(ROOT)}
@@ -664,7 +717,10 @@ def main():
         classifier = heavy_bun if args.action == "bun" else heavy_npx
         if not classifier(command[1:]):
             os.execv(command[0], command)
+        light = args.action == "bun" and light_bun(command[1:])
         args.action, args.args = "run", command
+    else:
+        light = False
     settings()
     if args.action == "_work":
         return work(args.args[0])
@@ -681,10 +737,10 @@ def main():
         with database() as db:
             reap(db)
             db.execute("""INSERT INTO jobs (id,created,cwd,command,state,owner,identity,uid,submitter,environment,
-                caller_identity) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                caller_identity,light) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                        (job_id, time.time(), os.getcwd(), json.dumps(command), "queued", os.getpid(),
                         caller, os.getuid(), os.getpid(), json.dumps(dict(os.environ)),
-                        caller if args.action == "run" else None))
+                        caller if args.action == "run" else None, int(light)))
             child = launch(db, job_id, foreground=args.action == "run")
         print(f"[heavy-check {job_id}] queued id={job_id} pid={child.pid} caller={os.getpid()} cwd={os.getcwd()}",
               file=sys.stderr, flush=True)
