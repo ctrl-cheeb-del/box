@@ -495,6 +495,21 @@ class QueueMetadataTests(unittest.TestCase):
         (leaf.parent / "memory.current").write_text(str(13 * 1073741824))
         self.assertEqual(self.queue.cgroup_available_gib(root, membership), 0)
 
+    def test_inactive_file_cache_is_not_counted_as_used(self):
+        # regression: REV-6902 22 GiB of a slice's memory.current was inactive file cache, so a
+        # check queued 14 min at "4.9 GiB free" on a box with 33 GiB available
+        root = self.queue.ROOT / "cgroup"
+        leaf = root / "agents"
+        leaf.mkdir(parents=True)
+        gib = 1073741824
+        (leaf / "memory.current").write_text(str(22 * gib))
+        (leaf / "memory.high").write_text(str(27 * gib))
+        (leaf / "memory.max").write_text("max")
+        (leaf / "memory.stat").write_text(f"anon {3 * gib}\nactive_file {gib}\ninactive_file {18 * gib}\n")
+        membership = self.queue.ROOT / "membership"
+        membership.write_text("0::/agents\n")
+        self.assertEqual(self.queue.cgroup_available_gib(root, membership), 23)
+
     def test_pressure_blocks_and_missing_psi(self):
         root = self.queue.ROOT / "pressure"
         root.mkdir()

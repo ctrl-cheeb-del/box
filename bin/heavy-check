@@ -82,6 +82,17 @@ def available_gib():
     raise RuntimeError("MemAvailable missing from /proc/meminfo")
 
 
+def reclaimable_bytes(directory):
+    """Inactive file cache, which the kernel drops before a cgroup limit bites (REV-6902)."""
+    try:
+        for line in (directory / "memory.stat").read_text().splitlines():
+            if line.startswith("inactive_file "):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
     """Respect every ancestor limit; host MemAvailable can hide cgroup reclaim."""
     try:
@@ -91,11 +102,11 @@ def cgroup_available_gib(root=Path("/sys/fs/cgroup"), membership=Path("/proc/sel
         while directory == root or root in directory.parents:
             if not (directory / "memory.current").exists():
                 break
-            current = int((directory / "memory.current").read_text())
+            used = max(0, int((directory / "memory.current").read_text()) - reclaimable_bytes(directory))
             for name in ("memory.high", "memory.max"):
                 value = (directory / name).read_text().strip()
                 if value != "max":
-                    limits.append(max(0, int(value) - current) / 1073741824)
+                    limits.append(max(0, int(value) - used) / 1073741824)
             if directory == root:
                 break
             directory = directory.parent
