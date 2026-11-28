@@ -660,12 +660,15 @@ class WiringTests(unittest.TestCase):
             for args in (["run", "check"], ["run", "--silent", "typecheck:scripts"],
                          ["--cwd", "/project", "run", "build"], ["run", "--filter", "*", "test"],
                          ["test"], ["test", "--timeout", "5000"], ["x", "tsc", "-b"], ["check"], ["build"], ["install"], ["install", "--frozen-lockfile"], ["run", "tsc", "--noEmit"],
-                         ["node_modules/typescript7/bin/tsc", "--noEmit"], ["scripts/tsc-first-cause.ts"]):
+                         ["node_modules/typescript7/bin/tsc", "--noEmit"], ["scripts/tsc-first-cause.ts"],
+                         ["specs/paced-email/check.ts"]):
                 with self.subTest(args=args):
                     self.assertTrue(module.heavy_bun(args))
             for args in (["--version"], ["run", "dev"], ["run", "lint"],
                          ["scripts/small.ts"], ["test", "unit.test.ts"],
-                         ["test", "-t", "one test"], ["run", "check", "--help"]):
+                         ["test", "-t", "one test"], ["run", "check", "--help"],
+                         # regression: REV-6979 a 50 ms `--table` print waited minutes behind full checks
+                         ["specs/wake-fire/check.ts", "--table"], ["specs/paced-email/check.ts", "--guarantees"]):
                 with self.subTest(args=args):
                     self.assertFalse(module.heavy_bun(args))
 
