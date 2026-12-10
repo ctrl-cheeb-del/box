@@ -1,0 +1,17 @@
+# Installed as ~/.config/systemd/user/gsc-mcp.service by memory/install-gsc-mcp.
+# One shared Google Search Console MCP server for every Claude session on the box. As a stdio server,
+# each session started its own `uvx mcp-search-console`: 14 sessions held ~0.9 GB of copies on
+# skynet (2026-12-10), for 2 calls in 14 days. Claude now connects to this one over SSE.
+[Unit]
+Description=Shared Google Search Console MCP server (SSE on 127.0.0.1:24891)
+
+[Service]
+EnvironmentFile=%h/.config/box/gsc-mcp.env
+Environment=MCP_TRANSPORT=sse MCP_HOST=127.0.0.1 MCP_PORT=24891
+ExecStart=%h/.local/bin/uvx mcp-search-console
+Restart=on-failure
+RestartSec=10
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

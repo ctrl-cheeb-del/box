@@ -165,7 +165,8 @@ seeded creator, Slack #test-blank, spawns ready), `bun e2e` PASS, `bun screensho
 Playwright Chromium is installed for screenshots. Worker logs: `bun logs` on a dev stack; prod worker
 failures land in Convex errorLogs, so `bun investigate --prod` / `bun errors --prod --source worker`.
 
-MCP servers on the box (Claude, user scope): vercel plugin + gscServer work; slack plugin, linear-server,
+MCP servers on the box (Claude, user scope): vercel plugin works; gscServer is one shared server with no
+Google login yet (see "Search Console MCP"); slack plugin, linear-server,
 cloudflare-api, replicate need a one-time OAuth: in a box terminal (remote desktop) run `claude`, then
 `/mcp`, and authenticate each; the browser opens on the box. Not available on the box: claude.ai
 connectors (Gmail etc., need claude.ai login, the box uses the proxy), Coast (Mac screen history),
@@ -319,6 +320,44 @@ but SSH never sent its banner and the proxy never answered, so Claude on jarvis 
     ("Swap Monitored CGroups"). Already-running stacks get the limits at install via `set-property --runtime`.
 - Recovering next time: if SSH times out during the banner exchange, retry with `-o ConnectTimeout=240` before
   hard power cycling, then `ps -eo pid,rss,args --sort=-rss | head` and kill the top offender.
+
+## Concurrent dev stacks stalled Skynet (2026-12-10)
+
+Six dev stacks were still running after systemd-oomd killed another stack and a Claude session. Skynet
+was using 18 GiB of swap and T3 Connect was unreachable. Stopping two dev stacks brought T3 Connect
+back. The kernel also logged NVMe read and write timeouts, and disk stalls persisted after memory
+pressure eased. The drive's health log was clean (0 media errors, 7% wear); the timeouts are still
+unexplained.
+
+Nothing exceeded its own cap. The caps added up to more than the 40 GiB of RAM: 12 GiB per stack with
+no limit on the total, 32 GiB for agents, and nothing on T3 (which once peaked at 23 GiB). Every one of
+the six stacks belonged to an agent active within the last few minutes, so the reaper had nothing to
+reap. Measured: a Claude session is ~150 MB, while a stack is 4-6.5 GiB with swap (next-server
+0.1-1.7 GiB plus turbopack workers, convex-local-backend ~1 GiB, esbuild ~0.3 GiB, workerd 0.2-0.4 GiB).
+Most swap is zram (`/dev/zram0`, 20 GiB, ~3x compression), not the 8 GiB `/swap.img`, so swap costs RAM.
+
+`memory/install` now places newly started detached stacks in `app-revnu-dev.slice`, with
+`MemoryHigh=16G`, `MemoryMax=18G`, and `MemorySwapMax=4G` across the group. Each service keeps its
+individual limits and uses `OOMPolicy=kill` so a kernel OOM kill stops the whole stack. Services
+already running at install time join the slice on their next start.
+
+Duplicated MCP servers cost ~2 GiB across 14 sessions: every session started its own
+`uvx mcp-search-console` (2 calls in 14 days) and the `aws-startup-advisor` plugin's
+`uvx mcp-proxy-for-aws` (14 calls, all in roxy threads). Search Console now runs once per Linux box as
+`gsc-mcp.service` (see "Search Console MCP" below), and the AWS plugin is disabled at user scope on
+skynet and air (`claude plugin enable aws-startup-advisor@claude-plugins-official` brings it back; the
+AWS CLI still works). Sessions opened before the change keep their copies until they restart.
+
+### Search Console MCP
+
+`memory/install-gsc-mcp` (run by `memory/install`) moves the user-scope `gscServer` from one stdio copy
+per session to one SSE server, `gsc-mcp.service` on `127.0.0.1:24891`, whose env (the OAuth client
+secrets path) is in `~/.config/box/gsc-mcp.env`. Neither Linux box has a Google login
+(`~/.config/mcp-gsc/token.json` is missing), so calls fail with "Authentication failed"; it never worked
+there as stdio either. Without a token the server runs with `GSC_SKIP_OAUTH=true`, because its OAuth flow
+waits for a browser and would hang every session's calls. To sign in, put a valid `token.json` in
+`~/.config/mcp-gsc/` (or run `uvx mcp-search-console` once at the box's desktop and finish the browser
+login), then rerun `memory/install`.
 
 ## Second box: jarvis (2026-10-02)
 

@@ -1,0 +1,53 @@
+#!/bin/bash
+# Run Claude's Search Console MCP (gscServer) as one shared SSE server instead of one copy per session
+# (see gsc-mcp.service). memory/install runs it; it does nothing on a box without gscServer.
+# The first run copies the stdio entry's env (the OAuth client secrets path) into
+# ~/.config/box/gsc-mcp.env and repoints gscServer at the shared server. Sessions already open keep
+# their own copy until they restart.
+set -eu
+src=$(cd "$(dirname "$0")" && pwd)
+url=http://127.0.0.1:24891/sse
+envfile=~/.config/box/gsc-mcp.env
+export PATH="$HOME/.local/bin:$PATH"
+
+entry=$(python3 - <<'EOF'
+import json, os, shlex
+try:
+    s = json.load(open(os.path.expanduser("~/.claude.json")))["mcpServers"]["gscServer"]
+except (OSError, KeyError, ValueError):
+    print("none")
+    raise SystemExit
+if s.get("type", "stdio") != "stdio":
+    print("shared")
+    raise SystemExit
+print("stdio")
+for k, v in (s.get("env") or {}).items():
+    print(f"{k}={shlex.quote(v)}")
+EOF
+)
+case $entry in
+  none) exit 0 ;;
+  stdio*)
+    mkdir -p "$(dirname "$envfile")"
+    (umask 077; printf '%s\n' "$entry" | tail -n +2 > "$envfile") ;;
+esac
+[ -f "$envfile" ] || { echo "gsc-mcp: gscServer is shared but $envfile is missing" >&2; exit 1; }
+# Without a Google login the server's first call runs an OAuth browser flow that blocks it forever,
+# and shared, that would hang every session's Search Console. Until ~/.config/mcp-gsc/token.json
+# exists (docs/machines.md, "Search Console MCP"), skip OAuth so calls fail at once with an error.
+sed -i '/^GSC_SKIP_OAUTH=/d' "$envfile"
+[ -s ~/.config/mcp-gsc/token.json ] || echo GSC_SKIP_OAUTH=true >> "$envfile"
+
+install -m 644 "$src/gsc-mcp.service" ~/.config/systemd/user/gsc-mcp.service
+systemctl --user daemon-reload
+systemctl --user enable -q gsc-mcp.service
+systemctl --user restart gsc-mcp.service
+# uvx may download the package on the first start.
+for _ in $(seq 60); do ss -ltn | grep -q '127.0.0.1:24891 ' && break; sleep 1; done
+ss -ltn | grep -q '127.0.0.1:24891 ' || { echo "gsc-mcp: server did not start; gscServer left as it was" >&2; exit 1; }
+
+if [ "${entry%%$'\n'*}" = stdio ]; then
+  claude mcp remove -s user gscServer >/dev/null
+  claude mcp add -s user -t sse gscServer "$url" >/dev/null
+  echo "gsc-mcp: gscServer now uses the shared server at $url"
+fi

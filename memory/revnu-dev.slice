@@ -1,0 +1,9 @@
+[Unit]
+Description=Revnu detached development stacks
+
+[Slice]
+# Several stacks can exhaust the host while each stays below its service limit.
+MemoryHigh=16G
+MemoryMax=18G
+MemorySwapMax=4G
+ManagedOOMSwap=kill
