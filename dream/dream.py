@@ -18,7 +18,7 @@ import collect  # noqa: E402
 from lib import GLOBAL, SECRET_KEY, apply_edit, matches_decision, pick_best, project_of, scrub, verify  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-PROJECTS = Path.home() / "Documents/projects"
+PROJECTS = Path(os.environ.get("DREAM_PROJECTS", Path.home() / "Documents/projects"))
 STATE = Path(os.environ.get("DREAM_HOME", Path.home() / ".local/state/dream"))
 DENIED = STATE / "denied.jsonl"
 APPROVED = STATE / "approved.jsonl"
