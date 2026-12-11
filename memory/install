@@ -5,10 +5,12 @@
 set -eu
 src=$(cd "$(dirname "$0")" && pwd)
 u=~/.config/systemd/user
-mkdir -p "$u/revnu-dev-.service.d" "$u/app-t3code-agents.slice.d"
+mkdir -p "$u/revnu-dev-.service.d" "$u/app-t3code-agents.slice.d" "$u/t3code.service.d" "$HOME/.cache/tmp"
 install -m 644 "$src/revnu-dev.slice" "$u/app-revnu-dev.slice"
 install -m 644 "$src/revnu-dev.conf" "$u/revnu-dev-.service.d/90-box-memory.conf"
 install -m 644 "$src/revnu-dev-placement.conf" "$u/revnu-dev-.service.d/92-box-placement.conf"
+install -m 644 "$src/tmpdir.conf" "$u/revnu-dev-.service.d/93-box-tmpdir.conf"
+install -m 644 "$src/tmpdir.conf" "$u/t3code.service.d/93-box-tmpdir.conf"
 install -m 644 "$src/agents-oomd.conf" "$u/app-t3code-agents.slice.d/91-box-oomd.conf"
 systemctl --user daemon-reload
 for unit in $(systemctl --user list-units 'revnu-dev-*.service' --state=active --no-legend --plain | awk '{print $1}'); do
