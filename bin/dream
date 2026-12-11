@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# dream: nightly proposals for the rules Art's coding agents load. See docs/dream.md.
+exec python3 "$(dirname "$(readlink -f "$0")")/../dream/dream.py" "$@"
