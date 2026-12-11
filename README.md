@@ -14,7 +14,7 @@ box update [machine|all]      apt (Ubuntu) + t3/claude/codex/bun updates; the Ma
 box reboot [machine]          reboot, wait, show status
 box threads search <query>    search T3 threads on every reachable machine
 box sync-memory               two-way sync of revnu2 Claude memories with every machine
-box sync-skills               install bot-loop from revnu2 main on every machine (also hourly)
+box sync-skills               install bot-loop and Art's global agent rules on every machine (also hourly)
 box usage                     5-hour and weekly use per Claude account, and when each resets
 box proxy | claude-login      CLIProxyAPI dashboard / add a Claude account (on the proxy machine)
 ```
@@ -33,7 +33,9 @@ box proxy | claude-login      CLIProxyAPI dashboard / add a Claude account (on t
 | `bin/heavy-check`, `bin/install-heavy-checks` | `heavy-check run/submit/status/logs`; `cancel [JOB_ID / --id JOB_ID / --pid PID]` targets this cwd; [Linux/macOS install and usage](docs/heavy-checks.md) |
 | `heartbeat/` | every 30 min each box posts "alive" to ntfy and alerts if a peer goes quiet or it's unhealthy |
 | `watch/` | babysits a few revnu creators every 3 hours and opens a T3 thread per problem (skynet) |
-| `skills/` | `sync-skills`: the global `bot-loop` skill on every machine, copied from revnu2 main hourly |
+| `skills/` | `sync-skills`: the global `bot-loop` skill (from revnu2 main) and `agents/AGENTS.md` (as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`) on every machine, hourly |
+| `dream/`, `bin/dream` | nightly proposals for the rules Art's agents load, from what he told them that day; nothing applies until he approves ([docs/dream.md](docs/dream.md)) |
+| `agents/AGENTS.md` | Art's global agent rules, loaded by every agent on every machine; edited only through `dream approve` PRs |
 | `mac/` | launchd jobs: `box sync-memory` every 6 hours (never starts Tailscale), `sync-skills` hourly; `install-macbox` sets up a macOS agent box's heartbeat, reapers and `box-launch` (see docs/machines.md, "macOS box: air") |
 
 Paths only, never secret values. Machine-local state (FreeRDP logs, `.rdp` files) stays in
