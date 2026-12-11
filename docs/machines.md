@@ -341,6 +341,22 @@ Most swap is zram (`/dev/zram0`, 20 GiB, ~3x compression), not the 8 GiB `/swap.
 individual limits and uses `OOMPolicy=kill` so a kernel OOM kill stops the whole stack. Services
 already running at install time join the slice on their next start.
 
+## Fleet scaling fixes: NVMe APST, RAM `/tmp`, reapers, Air queue (2026-12-11)
+
+A 7-day audit across skynet, jarvis, air and the Mac found 11 overload spikes plus a deadlocked queue on air:
+- **Skynet NVMe timeouts (64 in 7d):** the GMKtec's DRAM-less `UDSS UD2CMAGQ10A-001T` had NVMe APST enabled
+  (`ITPT=100ms`, SMART clean: 0 media errors, 44 °C). Write stalls froze memory reclaim and triggered
+  `systemd-oomd` kills even with free RAM. Persisted `nvme_core.default_ps_max_latency_us=0` in
+  `/etc/default/grub` + `update-grub` (takes effect on next reboot).
+- **RAM-backed `/tmp` (`tmpfs`):** agent scratch checkouts and profiles held 4.0 GiB on skynet and 7.4 GiB
+  on jarvis in RAM. `tmp.mount` is now masked on both Linux boxes (takes effect on next reboot so `/tmp`
+  lives on the SSD), `memory/install` sets `TMPDIR=%h/.cache/tmp` for `t3code` and `revnu-dev-*` stacks,
+  and `reap-stale-tmp` now defaults to `MAX_AGE_HOURS=12` (down from 48h) and also cleans `~/.cache/tmp`.
+- **Idle dev stacks:** `reap-idle-dev-stacks` default `IDLE_HOURS` lowered from `8` to `2` so unused
+  3.5-6 GiB stacks stop promptly while active worktrees keep running.
+- **Air queue deadlock:** `heavy-check.json` on air required `idle_gib: 6` on a 16 GB Mac, so 0/71 jobs
+  started all week. Lowered to `idle_gib: 2.5, reserve_gib: 3, headroom_gib: 2`.
+
 Duplicated MCP servers cost ~2 GiB across 14 sessions: every session started its own
 `uvx mcp-search-console` (2 calls in 14 days) and the `aws-startup-advisor` plugin's
 `uvx mcp-proxy-for-aws` (14 calls, all in roxy threads). Search Console now runs once per Linux box as

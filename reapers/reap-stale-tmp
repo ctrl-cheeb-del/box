@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# Reap our /tmp entries untouched for two days, unless a process still uses them.
+# Reap our /tmp (and ~/.cache/tmp on Linux) entries untouched for MAX_AGE_HOURS (default 12),
+# unless a process still uses them.
 # Usage: reap-stale-tmp [--dry-run]. Linux and macOS; never follows symlinks or crosses mounts.
 # On macOS it also cleans the per-user $TMPDIR (/var/folders/.../T), where most temp files land.
 import argparse
@@ -102,7 +103,11 @@ def mounted_paths(root):
 
 def default_roots():
     if not MACOS:
-        return [Path("/tmp")]
+        roots = [Path("/tmp")]
+        disk_tmp = Path.home() / ".cache" / "tmp"
+        if disk_tmp.is_dir():
+            roots.append(disk_tmp)
+        return roots
     user_tmp = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True).stdout.strip()
     roots = [Path("/private/tmp"), Path(user_tmp or tempfile.gettempdir()).resolve()]
     return list(dict.fromkeys(roots))
@@ -175,7 +180,8 @@ def main(argv=None, root=None):
         except BlockingIOError:
             print("another reap-stale-tmp is running, skipped")
             return 0
-        cutoff = time.time() - 2 * 86400
+        age_hours = float(os.environ.get("MAX_AGE_HOURS", "12"))
+        cutoff = time.time() - age_hours * 3600
         candidates = []
         for top in [root] if root else default_roots():
             device = top.stat().st_dev

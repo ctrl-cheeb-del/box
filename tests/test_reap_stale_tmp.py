@@ -181,6 +181,20 @@ class ReaperTest(unittest.TestCase):
         self.assertTrue(path.exists())
         self.assertIn("1 changed during scan", out.getvalue())
 
+    def test_max_age_hours_default_and_override(self):
+        # 18h-old tree is reaped under the 12h default, but kept when MAX_AGE_HOURS=24.
+        path = self.tree("eighteen")
+        t18 = time.time() - 18 * 3600
+        for directory, dirs, files in os.walk(path, topdown=False):
+            for name in dirs + files:
+                os.utime(Path(directory) / name, (t18, t18), follow_symlinks=False)
+            os.utime(directory, (t18, t18))
+        with patch.dict(os.environ, MAX_AGE_HOURS="24"):
+            self.assertIn("0 entries", self.run_reaper())
+        self.assertTrue(path.exists())
+        self.assertIn("1 entries", self.run_reaper())
+        self.assertFalse(path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

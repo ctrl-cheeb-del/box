@@ -4,7 +4,7 @@
 # until it swaps itself unresponsive (2026-10-02: 7 stacks, load 39, T3 unreachable).
 # Usage: reap-idle-dev-stacks [--dry-run]
 set -u
-IDLE_HOURS=${IDLE_HOURS:-8}
+IDLE_HOURS=${IDLE_HOURS:-2}
 ORPHAN_MIN_AGE=${ORPHAN_MIN_AGE:-1800}
 DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
 now=$(date +%s)
