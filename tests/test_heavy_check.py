@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import shutil
@@ -611,6 +612,22 @@ class QueueMetadataTests(unittest.TestCase):
             launch.assert_not_called()
             job = db.execute("SELECT * FROM jobs WHERE id='gone'").fetchone()
             self.assertEqual((job["state"], job["code"]), ("cancelled", 130))
+
+    def test_a_lock_held_past_busy_timeout_waits_instead_of_crashing(self):
+        # REV-7978: a caller polling while other clients held the lock died with "database is locked".
+        self.queue.BUSY_SECONDS = 0.1
+        with self.queue.database():
+            pass
+        holder = sqlite3.connect(self.queue.ROOT / "queue.sqlite", isolation_level=None, check_same_thread=False)
+        holder.execute("BEGIN IMMEDIATE")
+        release = threading.Timer(1.0, lambda: holder.execute("COMMIT"))
+        release.start()
+        self.addCleanup(holder.close)
+        self.addCleanup(release.cancel)
+        started = time.monotonic()
+        with self.queue.database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+        self.assertGreaterEqual(time.monotonic() - started, 0.9)
 
     def test_legacy_database_is_migrated_without_losing_jobs(self):
         with sqlite3.connect(self.queue.ROOT / "queue.sqlite") as db:
