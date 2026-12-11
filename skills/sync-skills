@@ -38,3 +38,16 @@ for s in "${SKILLS[@]}"; do
   # macOS AppleDouble leftovers from an old copy
   rm -f "$HOME/.claude/skills/._$s" "$HOME/.codex/skills/._$s"
 done
+
+# Art's global agent rules: box's agents/AGENTS.md (changed only through `dream approve` PRs) is the
+# user-level rules file for Claude Code and Codex on every machine. Absent on main: left alone.
+RULES_REPO=ctrl-cheeb-del/box
+if rules=$(gh api -H "Accept: application/vnd.github.raw" "repos/$RULES_REPO/contents/agents/AGENTS.md?ref=main" 2>/dev/null) && [ -n "$rules" ]; then
+  for dest in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
+    [ -d "$(dirname "$dest")" ] || continue
+    if [ "$(cat "$dest" 2>/dev/null)" != "$rules" ]; then
+      printf '%s\n' "$rules" > "$dest.tmp" && mv "$dest.tmp" "$dest"
+      echo "$dest: updated from $RULES_REPO main"
+    fi
+  done
+fi
