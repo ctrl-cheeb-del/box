@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import random
 import signal
 import sqlite3
 import subprocess
@@ -28,6 +29,8 @@ DEFAULT_MAX_WAIT = 900
 REAP_GRACE = 60
 BOOT = None
 MEMORY_NOTE = ""
+BUSY_SECONDS = 30
+LOCK_PATIENCE = 600
 
 
 def settings():
@@ -189,32 +192,50 @@ def identities(pids):
     return found
 
 
+def patiently(statement):
+    """Every caller and worker polls under the write lock, so on a busy box one can miss it for longer
+    than busy_timeout; that error crashed `run` callers mid-job and their check read as passed (REV-7978)."""
+    deadline = time.monotonic() + LOCK_PATIENCE
+    while True:
+        try:
+            return statement()
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error) and "busy" not in str(error):
+                raise
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"{ROOT / 'queue.sqlite'} stayed locked for {duration(LOCK_PATIENCE)}") from error
+            time.sleep(random.uniform(0.05, 0.5))
+
+
 @contextlib.contextmanager
 def database():
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(ROOT / "queue.sqlite", timeout=30, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA busy_timeout=30000")
-    db.execute("""CREATE TABLE IF NOT EXISTS jobs (
-        id TEXT PRIMARY KEY, created REAL, cwd TEXT, command TEXT,
-        state TEXT, owner INTEGER, identity TEXT, pgid INTEGER,
-        child_identity TEXT, started REAL, finished REAL, code INTEGER,
-        cancel INTEGER DEFAULT 0)""")
-    db.execute("BEGIN IMMEDIATE")
+    db = sqlite3.connect(ROOT / "queue.sqlite", timeout=BUSY_SECONDS, isolation_level=None)
     try:
-        # Migrate queues created by older installed runners under the same lock.
-        columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
-        for name, kind in {"uid": "INTEGER", "submitter": "INTEGER", "environment": "TEXT", "cancel_reason": "TEXT",
-                           "cancel_pid": "INTEGER", "cancel_signal": "INTEGER",
-                           "cancel_at": "REAL", "recovery_reason": "TEXT", "caller_identity": "TEXT",
-                           "light": "INTEGER"}.items():
-            if name not in columns:
-                db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
-        yield db
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
+        db.row_factory = sqlite3.Row
+        # WAL commits don't fsync under the write lock, so each poll holds it for microseconds.
+        patiently(lambda: db.execute("PRAGMA journal_mode=WAL"))
+        db.execute("PRAGMA synchronous=NORMAL")
+        patiently(lambda: db.execute("""CREATE TABLE IF NOT EXISTS jobs (
+            id TEXT PRIMARY KEY, created REAL, cwd TEXT, command TEXT,
+            state TEXT, owner INTEGER, identity TEXT, pgid INTEGER,
+            child_identity TEXT, started REAL, finished REAL, code INTEGER,
+            cancel INTEGER DEFAULT 0)"""))
+        patiently(lambda: db.execute("BEGIN IMMEDIATE"))
+        try:
+            # Migrate queues created by older installed runners under the same lock.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+            for name, kind in {"uid": "INTEGER", "submitter": "INTEGER", "environment": "TEXT", "cancel_reason": "TEXT",
+                               "cancel_pid": "INTEGER", "cancel_signal": "INTEGER",
+                               "cancel_at": "REAL", "recovery_reason": "TEXT", "caller_identity": "TEXT",
+                               "light": "INTEGER"}.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+            yield db
+            patiently(lambda: db.execute("COMMIT"))
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
     finally:
         db.close()
 
