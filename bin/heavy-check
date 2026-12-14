@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -31,6 +32,13 @@ BOOT = None
 MEMORY_NOTE = ""
 BUSY_SECONDS = 30
 LOCK_PATIENCE = 600
+BOAT_OVERFLOW_WAIT = "45s"
+BOAT_UNAVAILABLE = 75
+BOAT_KEY_LINE = re.compile(r"^BOAT_API_KEY=\S", re.M)
+BULK_TEST_FILES = 5
+HEAVY_SCRIPTS = {"check", "typecheck", "build", "test", "tsc", "knip"}
+HEAVY_EXEC_TOOLS = {"tsc", "typescript", "tsgo", "jscpd", "knip", "knip-bun", "vitest"}
+MUTATING_FLAGS = {"-u", "--update-snapshots", "--update", "--fix", "--write", "--unsafe"}
 
 
 def settings():
@@ -145,11 +153,27 @@ def pressure_blocks(config, root=Path("/proc/pressure")):
     return blocks
 
 
+def heavy_exec_tool(words):
+    if not words:
+        return False
+    tool = words[0].split("@", 1)[0]
+    if tool in HEAVY_EXEC_TOOLS:
+        return True
+    if tool == "next":
+        return len(words) > 1 and words[1] == "build"
+    if tool == "playwright":
+        return len(words) > 1 and words[1] == "test"
+    if tool == "biome":
+        return len(words) > 1 and words[1] in {"check", "ci"} and (
+            len(words) == 2 or "." in words[2:] or len(words[2:]) >= BULK_TEST_FILES
+        )
+    return False
+
+
 def heavy_npx(args):
     if any(arg in ("--help", "-h", "--version", "-v") for arg in args):
         return False
-    words = positional(args)
-    return bool(words and words[0].split("@", 1)[0] in {"tsc", "typescript"})
+    return heavy_exec_tool(positional(args))
 
 
 def identity(pid):
@@ -310,15 +334,20 @@ def positional(args):
     return result
 
 
+def effective_cwd(args):
+    directory = Path(os.getcwd())
+    for flag in ("--cwd", "-C"):
+        if flag in args[:-1]:
+            directory = directory / args[args.index(flag) + 1]
+    return directory
+
+
 def self_queued(args, script, file=False):
     """A project lists scripts that validate their own arguments and then call
     `heavy-check run` themselves, so a usage error never waits for a slot.
     An entry is a package.json script name, or a file path from the package root
     for the file that script runs (`bun run check` runs `bun scripts/check.ts`)."""
-    directory = Path(os.getcwd())
-    for flag in ("--cwd", "-C"):
-        if flag in args[:-1]:
-            directory = directory / args[args.index(flag) + 1]
+    directory = effective_cwd(args)
     for folder in (directory, *directory.parents):
         package = folder / "package.json"
         if package.is_file():
@@ -360,21 +389,147 @@ def heavy_bun(args):
     if command == "run":
         if len(words) > 1 and self_queued(args, words[1]):
             return False
-        return len(words) > 1 and words[1].split(":", 1)[0] in {"check", "typecheck", "build", "test", "tsc"}
+        return len(words) > 1 and words[1].split(":", 1)[0] in HEAVY_SCRIPTS
     if command in DEPENDENCY_WRITES:
         return True
     if command == "test":
-        # A named file or test-name filter is a targeted test; let it run freely.
-        return len(words) == 1 and not any(arg == "-t" or arg.startswith("--test-name-pattern") for arg in args)
+        # A test-name filter or 1-4 specific test files run freely; the full suite, a directory,
+        # or a bulk batch of 5+ test files queues so parallel sweeps don't thrash CPU/SSD.
+        if any(arg == "-t" or arg.startswith("--test-name-pattern") for arg in args):
+            return False
+        targets = words[1:]
+        if not targets or len(targets) >= BULK_TEST_FILES:
+            return True
+        base = effective_cwd(args)
+        return any((base / target).is_dir() for target in targets)
     if command == "x":
-        return len(words) > 1 and words[1].split("@", 1)[0] == "tsc"
+        return heavy_exec_tool(words[1:])
     if Path(command).name in {"check.ts", "tsc-first-cause.ts", "tsc", "tsc.js"}:
         if PRINT_ONLY_FLAGS.intersection(args):
             return False
         return not self_queued(args, command, file=True)
     if self_queued(args, command):
         return False
-    return command.split(":", 1)[0] in {"check", "typecheck", "build", "test", "tsc"}
+    return command.split(":", 1)[0] in HEAVY_SCRIPTS
+
+
+def has_flag(args, names):
+    return any(arg in names or any(arg.startswith(f"{name}=") for name in names if name.startswith("--"))
+               for arg in args)
+
+
+def boat_cli(home=None):
+    found = shutil.which("boat")
+    if found:
+        return found
+    local = (home or Path.home()) / ".ascii/bin/boat"
+    return str(local) if local.is_file() else None
+
+
+def boat_repo_root(cwd, env, home=None):
+    """Return the repo root when cwd is a checkout with scripts/boat.ts and Boat is configured."""
+    root = Path(cwd).resolve()
+    if not (root / "scripts/boat.ts").is_file() or not boat_cli(home):
+        return None
+    if env.get("BOAT_API_KEY"):
+        return root
+    try:
+        if BOAT_KEY_LINE.search((root / ".env.local").read_text()):
+            return root
+    except OSError:
+        pass
+    return None
+
+
+def relativize_boat_args(args, repo_root):
+    """Translate absolute paths inside repo_root to repo-relative paths; refuse external absolute paths."""
+    prefix = str(repo_root) + "/"
+    result = []
+    for arg in args:
+        if arg.startswith(prefix):
+            result.append(os.path.relpath(arg, repo_root))
+        elif arg.startswith("/"):
+            return None
+        elif "=" in arg:
+            key, value = arg.split("=", 1)
+            if value.startswith(prefix):
+                result.append(f"{key}={os.path.relpath(value, repo_root)}")
+            elif value.startswith("/"):
+                return None
+            else:
+                result.append(arg)
+        else:
+            result.append(arg)
+    return result
+
+
+def boat_safe_command(action, raw_args, repo_root=None):
+    """Return the remote command for a read-only check safe to overflow to a Boat, or None."""
+    if any(flag in raw_args for flag in ("--cwd", "-C")):
+        return None
+    if repo_root is not None:
+        raw_args = relativize_boat_args(raw_args, repo_root)
+        if raw_args is None:
+            return None
+    words = positional(raw_args)
+    if not words:
+        return None
+    if action == "npx":
+        tool = words[0].split("@", 1)[0]
+        if tool in {"tsc", "typescript", "tsgo"}:
+            return ["npx", *raw_args] if "--noEmit" in raw_args else None
+        if tool == "jscpd":
+            return None if has_flag(raw_args, {"-o", "--output"}) else ["npx", *raw_args]
+        if tool in {"knip", "knip-bun", "vitest", "biome"}:
+            return None if has_flag(raw_args, MUTATING_FLAGS) else ["npx", *raw_args]
+        return None
+    command = words[0]
+    if command == "test":
+        return None if has_flag(raw_args, MUTATING_FLAGS) else ["bun", *raw_args]
+    if command == "x" and len(words) > 1:
+        tool = words[1].split("@", 1)[0]
+        if tool in {"tsc", "typescript", "tsgo"}:
+            return ["bun", *raw_args] if "--noEmit" in raw_args else None
+        if tool == "jscpd":
+            return None if has_flag(raw_args, {"-o", "--output"}) else ["bun", *raw_args]
+        if tool in {"knip", "knip-bun", "vitest", "biome"}:
+            return None if has_flag(raw_args, MUTATING_FLAGS) else ["bun", *raw_args]
+        return None
+    if command == "run" and len(words) > 1:
+        script = words[1].split(":", 1)[0]
+        if script in {"typecheck", "knip", "test"} and not has_flag(raw_args, MUTATING_FLAGS):
+            return ["bun", *raw_args]
+        return None
+    if Path(command).name in {"check.ts", "tsc-first-cause.ts"}:
+        return ["bun", *raw_args]
+    if Path(command).name in {"tsc", "tsc.js"}:
+        return ["bun", *raw_args] if "--noEmit" in raw_args else None
+    if command.split(":", 1)[0] in {"typecheck", "knip"} and not has_flag(raw_args, MUTATING_FLAGS):
+        return ["bun", *raw_args]
+    return None
+
+
+def restore_signals():
+    for signum in SIGNALS:
+        signal.signal(signum, signal.SIG_DFL)
+    if hasattr(signal, "sigtimedwait"):
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+
+
+def run_on_boat(bun_exec, repo_root, boat_cmd):
+    print(f"[heavy-check] local queue busy for {BOAT_OVERFLOW_WAIT}; running on a boat",
+          file=sys.stderr, flush=True)
+    env = os.environ | {"HEAVY_CHECK_NO_BOAT": "1"}
+    restore_signals()
+    proc = subprocess.Popen(
+        [bun_exec, str(repo_root / "scripts/boat.ts"), "run", "--type", "large", "--wait-slot", "0", "--", *boat_cmd],
+        cwd=str(repo_root), env=env,
+    )
+    try:
+        code = proc.wait()
+    except KeyboardInterrupt:
+        code = proc.wait()
+    return code if code >= 0 else 128 - code
 
 
 def stop(signum, frame):
@@ -726,12 +881,35 @@ def work(job_id):
     return code
 
 
+def enqueue_job(command, action, light, env):
+    max_wait(env)  # A bad value fails here, not after queueing.
+    watch_signals()
+    job_id = uuid.uuid4().hex[:12]
+    caller = identity(os.getpid())
+    with database() as db:
+        reap(db)
+        db.execute("""INSERT INTO jobs (id,created,cwd,command,state,owner,identity,uid,submitter,environment,
+            caller_identity,light) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (job_id, time.time(), os.getcwd(), json.dumps(command), "queued", os.getpid(),
+                    caller, os.getuid(), os.getpid(), json.dumps(dict(env)),
+                    caller if action == "run" else None, int(light)))
+        child = launch(db, job_id, foreground=action == "run")
+    print(f"[heavy-check {job_id}] queued id={job_id} pid={child.pid} caller={os.getpid()} cwd={os.getcwd()}",
+          file=sys.stderr, flush=True)
+    if action == "submit":
+        print(job_id)
+        return 0
+    return wait_for_job(job_id, child)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["run", "submit", "status", "logs", "cancel", "_work", "bun", "npx"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    dispatch_action = None
     if args.action in ("bun", "npx"):
+        dispatch_action = args.action
         command = args.args[1:] if args.args[:1] == ["--"] else args.args
         if not command:
             parser.error("bun dispatcher requires the original executable")
@@ -751,24 +929,23 @@ def main():
             parser.error("supply a command after --")
         if args.action == "run" and nested():
             os.execvpe(command[0], command, os.environ)
-        max_wait(os.environ)  # A bad value fails here, not after queueing.
-        watch_signals()
-        job_id = uuid.uuid4().hex[:12]
-        caller = identity(os.getpid())
-        with database() as db:
-            reap(db)
-            db.execute("""INSERT INTO jobs (id,created,cwd,command,state,owner,identity,uid,submitter,environment,
-                caller_identity,light) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (job_id, time.time(), os.getcwd(), json.dumps(command), "queued", os.getpid(),
-                        caller, os.getuid(), os.getpid(), json.dumps(dict(os.environ)),
-                        caller if args.action == "run" else None, int(light)))
-            child = launch(db, job_id, foreground=args.action == "run")
-        print(f"[heavy-check {job_id}] queued id={job_id} pid={child.pid} caller={os.getpid()} cwd={os.getcwd()}",
-              file=sys.stderr, flush=True)
-        if args.action == "submit":
-            print(job_id)
-            return 0
-        return wait_for_job(job_id, child)
+        env = dict(os.environ)
+        if (dispatch_action and not light and not env.get("HEAVY_CHECK_MAX_WAIT")
+                and not env.get("HEAVY_CHECK_NO_BOAT")):
+            repo_root = boat_repo_root(os.getcwd(), env)
+            boat_cmd = boat_safe_command(dispatch_action, command[1:], repo_root) if repo_root else None
+            if repo_root and boat_cmd:
+                code = enqueue_job(command, "run", light, env | {"HEAVY_CHECK_MAX_WAIT": BOAT_OVERFLOW_WAIT})
+                if code != 124:
+                    return code
+                bun_exec = command[0] if dispatch_action == "bun" else (
+                    shutil.which("bun") or str(Path.home() / ".bun/bin/bun")
+                )
+                boat_code = run_on_boat(bun_exec, repo_root, boat_cmd)
+                if boat_code != BOAT_UNAVAILABLE:
+                    return boat_code
+                print("[heavy-check] no boat available; waiting in local queue", file=sys.stderr, flush=True)
+        return enqueue_job(command, args.action, light, env)
     with database() as db:
         reap(db)
         if args.action == "status":

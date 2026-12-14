@@ -573,9 +573,13 @@ class QueueMetadataTests(unittest.TestCase):
             self.assertEqual(self.queue.pressure_blocks(self.queue.DEFAULTS | {"paused": True}, root), ["maintenance pause"])
 
     def test_npx_dispatch(self):
-        for args in (["tsc", "--noEmit"], ["--yes", "tsc"], ["--package", "typescript", "tsc"]):
+        for args in (["tsc", "--noEmit"], ["--yes", "tsc"], ["--package", "typescript", "tsc"],
+                     ["next", "build"], ["jscpd", "apps/web"], ["knip"], ["biome", "check", "."],
+                     ["playwright", "test"]):
             self.assertTrue(self.queue.heavy_npx(args))
-        for args in (["convex", "dev"], ["tsc", "--help"], ["eslint", "."]):
+        for args in (["convex", "dev"], ["tsc", "--help"], ["eslint", "."],
+                     ["next", "dev"], ["next", "start"], ["biome", "check", "one.ts"],
+                     ["biome", "format", "--write", "."]):
             self.assertFalse(self.queue.heavy_npx(args))
 
     def test_max_wait_parsing(self):
@@ -702,20 +706,78 @@ class WiringTests(unittest.TestCase):
         # regression: REV-4714 run from inside revnu2, its selfQueued list reclassified `run check`
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             Path(directory, "package.json").write_text("{}")
+            (Path(directory) / "tests").mkdir()
             for args in (["run", "check"], ["run", "--silent", "typecheck:scripts"],
                          ["--cwd", "/project", "run", "build"], ["run", "--filter", "*", "test"],
-                         ["test"], ["test", "--timeout", "5000"], ["x", "tsc", "-b"], ["check"], ["build"], ["install"], ["install", "--frozen-lockfile"], ["run", "tsc", "--noEmit"],
+                         ["run", "knip"], ["knip"],
+                         ["test"], ["test", "--timeout", "5000"],
+                         ["test", "tests"],
+                         ["test", "a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts", "e.test.ts"],
+                         ["x", "tsc", "-b"], ["x", "next", "build"], ["x", "jscpd", "apps/web"],
+                         ["x", "knip"], ["x", "biome", "check", "."], ["x", "playwright", "test"],
+                         ["check"], ["build"], ["install"], ["install", "--frozen-lockfile"], ["run", "tsc", "--noEmit"],
                          ["node_modules/typescript7/bin/tsc", "--noEmit"], ["scripts/tsc-first-cause.ts"],
                          ["specs/paced-email/check.ts"]):
                 with self.subTest(args=args):
                     self.assertTrue(module.heavy_bun(args))
             for args in (["--version"], ["run", "dev"], ["run", "lint"],
                          ["scripts/small.ts"], ["test", "unit.test.ts"],
-                         ["test", "-t", "one test"], ["run", "check", "--help"],
+                         ["test", "a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"],
+                         ["test", "-t", "one test"], ["test", "tests", "-t", "one test"],
+                         ["x", "next", "dev"], ["x", "next", "start", "--port", "3900"],
+                         ["x", "biome", "check", "one.ts"], ["x", "biome", "format", "--write", "."],
+                         ["run", "check", "--help"],
                          # regression: REV-6979 a 50 ms `--table` print waited minutes behind full checks
                          ["specs/wake-fire/check.ts", "--table"], ["specs/paced-email/check.ts", "--guarantees"]):
                 with self.subTest(args=args):
                     self.assertFalse(module.heavy_bun(args))
+
+    def test_boat_overflow_classification_and_repo_detection(self):
+        loader = importlib.machinery.SourceFileLoader("queue_boat", str(QUEUE))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "scripts").mkdir()
+            (root / "scripts/boat.ts").write_text("// boat\n")
+            fake_home = root / "home"
+            (fake_home / ".ascii/bin").mkdir(parents=True)
+            (fake_home / ".ascii/bin/boat").write_text("#!/bin/sh\n")
+            with mock.patch.object(module.shutil, "which", return_value=None):
+                self.assertIsNone(module.boat_repo_root(root, {}, home=fake_home))
+                self.assertEqual(module.boat_repo_root(root, {"BOAT_API_KEY": "secret"}, home=fake_home), root)
+                (root / ".env.local").write_text("BOAT_API_KEY=from-file\n")
+                self.assertEqual(module.boat_repo_root(root, {}, home=fake_home), root)
+                self.assertIsNone(module.boat_repo_root(root / "scripts", {}, home=fake_home))
+            for action, raw, expected in (
+                ("bun", ["test"], ["bun", "test"]),
+                ("bun", ["--no-env-file", "test", f"{root}/tests/a.test.ts"], ["bun", "--no-env-file", "test", "tests/a.test.ts"]),
+                ("bun", ["x", "tsc", "--noEmit", "-p", "apps/web"], ["bun", "x", "tsc", "--noEmit", "-p", "apps/web"]),
+                ("bun", ["x", "jscpd", "apps/web"], ["bun", "x", "jscpd", "apps/web"]),
+                ("bun", ["x", "biome", "check", "."], ["bun", "x", "biome", "check", "."]),
+                ("bun", ["run", "typecheck:tests"], ["bun", "run", "typecheck:tests"]),
+                ("bun", ["run", "knip"], ["bun", "run", "knip"]),
+                ("bun", ["specs/wake-fire/check.ts"], ["bun", "specs/wake-fire/check.ts"]),
+                ("npx", ["tsc", "--noEmit"], ["npx", "tsc", "--noEmit"]),
+                ("npx", ["jscpd", "apps/web"], ["npx", "jscpd", "apps/web"]),
+            ):
+                with self.subTest(action=action, raw=raw):
+                    self.assertEqual(module.boat_safe_command(action, raw, root), expected)
+            for action, raw in (
+                ("bun", ["x", "next", "build"]),
+                ("bun", ["run", "build"]),
+                ("bun", ["x", "tsc", "-b"]),
+                ("bun", ["x", "jscpd", "-o", "report", "apps/web"]),
+                ("bun", ["x", "biome", "check", "--write", "."]),
+                ("bun", ["test", "-u"]),
+                ("bun", ["--cwd", str(root), "test"]),
+                ("bun", ["test", "/tmp/outside.test.ts"]),
+                ("npx", ["next", "build"]),
+                ("npx", ["tsc", "-b"]),
+            ):
+                with self.subTest(local_only=(action, raw)):
+                    self.assertIsNone(module.boat_safe_command(action, raw, root))
 
     def test_self_queued_scripts_bypass_the_launcher(self):
         loader = importlib.machinery.SourceFileLoader("queue_self", str(QUEUE))
