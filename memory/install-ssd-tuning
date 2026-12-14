@@ -1,0 +1,32 @@
+#!/bin/bash
+# Smooth NVMe writeback bursts on Linux boxes so DRAM-less SSDs don't stall for 30s+ on multi-GB
+# flushes, and keep weekly TRIM enabled so the drive's SLC write cache stays healthy.
+set -eu
+sudo -n true 2>/dev/null || {
+  echo "install-ssd-tuning: passwordless sudo unavailable; skipping system sysctl/udev tuning" >&2
+  exit 0
+}
+
+tmp_sysctl=$(mktemp)
+tmp_udev=$(mktemp)
+trap 'rm -f "$tmp_sysctl" "$tmp_udev"' EXIT
+
+cat > "$tmp_sysctl" <<'EOF'
+# Bound dirty writeback bursts so DRAM-less NVMe drives don't stall for 30s+ on multi-GB flushes.
+vm.dirty_background_bytes = 67108864
+vm.dirty_bytes = 268435456
+EOF
+sudo -n install -m 644 "$tmp_sysctl" /etc/sysctl.d/99-box-dirty.conf
+sudo -n sysctl -q -p /etc/sysctl.d/99-box-dirty.conf
+
+cat > "$tmp_udev" <<'EOF'
+# Keep NVMe queues shallow with mq-deadline so burst writes don't starve reads or trigger timeouts.
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="mq-deadline", ATTR{queue/nr_requests}="128"
+EOF
+sudo -n install -m 644 "$tmp_udev" /etc/udev/rules.d/60-box-nvme.rules
+sudo -n udevadm control --reload-rules
+sudo -n udevadm trigger --subsystem-match=block --sysname-match='nvme*'
+
+if systemctl list-unit-files fstrim.timer --no-legend 2>/dev/null | grep -q '^fstrim\.timer'; then
+  sudo -n systemctl enable --now fstrim.timer >/dev/null 2>&1 || true
+fi

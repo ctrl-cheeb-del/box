@@ -352,8 +352,13 @@ A 7-day audit across skynet, jarvis, air and the Mac found 11 overload spikes pl
   on jarvis in RAM. `tmp.mount` is now masked on both Linux boxes (takes effect on next reboot so `/tmp`
   lives on the SSD), `memory/install` sets `TMPDIR=%h/.cache/tmp` for `t3code` and `revnu-dev-*` stacks,
   and `reap-stale-tmp` now defaults to `MAX_AGE_HOURS=12` (down from 48h) and also cleans `~/.cache/tmp`.
-- **Idle dev stacks:** `reap-idle-dev-stacks` default `IDLE_HOURS` lowered from `8` to `2` so unused
+- **Idle dev stacks:** `reap-idle-dev-stacks` default `IDLE_HOURS` lowered from `8` to `2` (and `1` on 2026-12-14) so unused
   3.5-6 GiB stacks stop promptly while active worktrees keep running.
+- **NVMe writeback smoothing + RAM-sized dev-stack pool (2026-12-14):** `memory/install-ssd-tuning` caps Linux
+  dirty writeback (`vm.dirty_background_bytes=64M`, `vm.dirty_bytes=256M`), sets NVMe queues to `mq-deadline`
+  with `nr_requests=128`, and enables `fstrim.timer` so burst writes don't stall DRAM-less NVMe drives for 30s+.
+  `memory/install` now sizes `app-revnu-dev.slice` from host RAM (`24G/26G` on 39 GB skynet, `18G/20G` on 30 GB jarvis)
+  instead of a fixed `16G/18G` cap.
 - **Air queue deadlock:** `heavy-check.json` on air required `idle_gib: 6` on a 16 GB Mac, so 0/71 jobs
   started all week. Lowered to `idle_gib: 2.5, reserve_gib: 3, headroom_gib: 2`.
 
