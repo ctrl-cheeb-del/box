@@ -2,8 +2,8 @@
 Description=Revnu detached development stacks
 
 [Slice]
-# Several stacks can exhaust the host while each stays below its service limit.
-MemoryHigh=16G
-MemoryMax=18G
+# Sized by memory/install from host RAM (24G/26G on 39 GB boxes, 18G/20G on 30 GB boxes).
+MemoryHigh=24G
+MemoryMax=26G
 MemorySwapMax=4G
 ManagedOOMSwap=kill
