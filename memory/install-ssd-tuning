@@ -9,7 +9,8 @@ sudo -n true 2>/dev/null || {
 
 tmp_sysctl=$(mktemp)
 tmp_udev=$(mktemp)
-trap 'rm -f "$tmp_sysctl" "$tmp_udev"' EXIT
+tmp_tmpfiles=$(mktemp)
+trap 'rm -f "$tmp_sysctl" "$tmp_udev" "$tmp_tmpfiles"' EXIT
 
 cat > "$tmp_sysctl" <<'EOF'
 # Bound dirty writeback bursts so DRAM-less NVMe drives don't stall for 30s+ on multi-GB flushes.
@@ -26,6 +27,16 @@ EOF
 sudo -n install -m 644 "$tmp_udev" /etc/udev/rules.d/60-box-nvme.rules
 sudo -n udevadm control --reload-rules
 sudo -n udevadm trigger --subsystem-match=block --sysname-match='nvme*'
+
+if [ -w /sys/module/nvme_core/parameters/io_timeout ] || [ -e /sys/module/nvme_core/parameters/io_timeout ]; then
+  cat > "$tmp_tmpfiles" <<'EOF'
+# Give DRAM-less NVMe drives more headroom before Linux aborts slow writes (default is 30s).
+w /sys/module/nvme_core/parameters/io_timeout - - - - 90
+EOF
+  sudo -n install -m 644 "$tmp_tmpfiles" /etc/tmpfiles.d/99-box-nvme.conf
+  sudo -n systemd-tmpfiles --create /etc/tmpfiles.d/99-box-nvme.conf 2>/dev/null || \
+    printf '90\n' | sudo -n tee /sys/module/nvme_core/parameters/io_timeout >/dev/null
+fi
 
 if systemctl list-unit-files fstrim.timer --no-legend 2>/dev/null | grep -q '^fstrim\.timer'; then
   sudo -n systemctl enable --now fstrim.timer >/dev/null 2>&1 || true
