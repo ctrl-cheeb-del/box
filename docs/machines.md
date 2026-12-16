@@ -119,6 +119,9 @@ if both sides edited `MEMORY.md` since the last sync, one side's new index line 
 
 - `~/Documents/projects/revnu2` — cloned, `bun setup` done, Doppler `revnu2/dev` env pulled.
   In T3 Code, add it as a project on the **skynet** environment (projects belong to one environment).
+- `~/Documents/projects/larpvid-com` (georgejeffers/larpvid-com) — on every machine (Mac, air, skynet, jarvis) since 2026-12-16:
+  `bun install`, Vercel-linked to Revnu/larpvid, `.env.local` pulled (development env only has Blob vars; Convex dev not set up).
+  Registered as a T3 project on each environment.
 
 ## Toolchain on the box
 
