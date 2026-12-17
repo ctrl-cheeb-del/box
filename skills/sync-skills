@@ -55,3 +55,30 @@ if rules=$(gh api -H "Accept: application/vnd.github.raw" "repos/$RULES_REPO/con
     fi
   done
 fi
+
+# Hard block on top of the rule above: Claude Code agents on every machine may never call Slashy's
+# send tool. Adds the deny entry to ~/.claude/settings.json if it's missing; leaves the rest alone.
+CLAUDE_SETTINGS="$HOME/.claude/settings.json"
+if [ -f "$CLAUDE_SETTINGS" ]; then
+  python3 - "$CLAUDE_SETTINGS" <<'PY'
+import json, os, sys
+path = os.path.realpath(sys.argv[1])
+try:
+    with open(path) as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as e:
+    print(f"{sys.argv[1]}: unreadable, deny not added ({e})")
+    sys.exit(0)
+deny = cfg.setdefault("permissions", {}).setdefault("deny", [])
+want = ["mcp__slashy__send_email"]
+missing = [t for t in want if t not in deny]
+if missing:
+    deny.extend(missing)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+    print(f"{sys.argv[1]}: denied {', '.join(missing)}")
+PY
+fi
