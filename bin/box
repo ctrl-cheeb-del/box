@@ -504,7 +504,7 @@ Commands ([machine] defaults to $(machine_with_role default); "all" means every 
   box reboot [machine]          reboot and wait until it's back (kills its running agent threads)
   box threads search <query>    search T3 titles, messages and Claude transcripts on every machine
   box sync-memory               two-way sync of revnu2 Claude memories with every machine
-  box sync-skills               install bot-loop from revnu2 main on every machine (also runs hourly)
+  box sync-skills               install the global skills (bot-loop, catch-up) on every machine (also runs hourly)
   box usage                     5-hour and weekly use per Claude account
   box claude-login              add or re-auth a Claude account in the proxy (needs Art in a browser)
   box desktop [machine]         a box's desktop (RDP, or Screen Sharing on air), or the Windows PC's screen (Mac only)

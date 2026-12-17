@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Keeps this machine's global copy of the skills revnu2 owns identical to revnu2's main, so
-# every agent here (Claude Code and Codex, in any repo) runs the same bot-loop. revnu2's
-# .agents/skills/<name> is the only place to edit them; this overwrites local changes.
+# Keeps this machine's global copy of each listed skill identical to its source repo's main, so
+# every agent here (Claude Code and Codex, in any repo) runs the same version. The source repo is
+# the only place to edit them; this overwrites local changes.
 # Reads GitHub directly (no checkout needed: launchd jobs can't read ~/Documents on the Mac).
 # Runs hourly (systemd timer on the boxes, launchd on the Mac); `box sync-skills` runs it now everywhere.
 set -euo pipefail
-SRC_REPO=revnu-app/revnu2
-SKILLS=(bot-loop)
+# repo  folder holding the skill folders  skill
+SKILLS=(
+  "revnu-app/revnu2 .agents/skills bot-loop"
+  "t3dotgg/tstack skills catch-up"
+)
 
-for s in "${SKILLS[@]}"; do
+for entry in "${SKILLS[@]}"; do
+  read -r SRC_REPO dir s <<< "$entry"
   dest="$HOME/.claude/skills/$s"
   tmp=$(mktemp -d)
-  gh api "repos/$SRC_REPO/contents/.agents/skills/$s?ref=main" --jq '.[] | select(.type=="file") | .name' > "$tmp/.files"
+  gh api "repos/$SRC_REPO/contents/$dir/$s?ref=main" --jq '.[] | select(.type=="file") | .name' > "$tmp/.files" 2>/dev/null || true
   [ -s "$tmp/.files" ] || { echo "$s: not on $SRC_REPO main, left alone"; rm -rf "$tmp"; continue; }
   while read -r f; do
-    gh api -H "Accept: application/vnd.github.raw" "repos/$SRC_REPO/contents/.agents/skills/$s/$f?ref=main" > "$tmp/$f"
+    gh api -H "Accept: application/vnd.github.raw" "repos/$SRC_REPO/contents/$dir/$s/$f?ref=main" > "$tmp/$f" || touch "$tmp/.failed"
     [[ $f == *.sh ]] && chmod +x "$tmp/$f"
   done < "$tmp/.files"
   rm "$tmp/.files"
   chmod 755 "$tmp"
-  [ -f "$tmp/SKILL.md" ] || { echo "$s: download incomplete, left alone"; rm -rf "$tmp"; continue; }
+  [ -f "$tmp/SKILL.md" ] && [ ! -e "$tmp/.failed" ] || { echo "$s: download incomplete, left alone"; rm -rf "$tmp"; continue; }
   if ! diff -r "$tmp" "$dest" >/dev/null 2>&1; then
     mkdir -p "$HOME/.claude/skills"
     rm -rf "$dest.old"; [ -e "$dest" ] && mv "$dest" "$dest.old"

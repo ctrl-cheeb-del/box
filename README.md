@@ -14,7 +14,7 @@ box update [machine|all]      apt (Ubuntu) + t3/claude/codex/bun updates; the Ma
 box reboot [machine]          reboot, wait, show status
 box threads search <query>    search T3 threads on every reachable machine
 box sync-memory               two-way sync of revnu2 Claude memories with every machine
-box sync-skills               install bot-loop and Art's global agent rules on every machine (also hourly)
+box sync-skills               install bot-loop, catch-up and Art's global agent rules on every machine (also hourly)
 box usage                     5-hour and weekly use per Claude account, and when each resets
 box proxy | claude-login      CLIProxyAPI dashboard / add a Claude account (on the proxy machine)
 ```
@@ -83,6 +83,10 @@ downloads it from revnu2 `main` with `gh api` into `~/.claude/skills/bot-loop` a
 version. It runs hourly: a systemd user timer on the boxes, `mac/com.box.sync-skills.plist` on the Mac.
 `box sync-skills` installs the script and its timer everywhere and runs it now. Local edits to the global
 copy are overwritten; change it in revnu2 and merge. Log on the Mac: `/tmp/box-sync-skills.log`.
+
+`catch-up` (get back into an old thread, or close it out) comes the same way from Theo's
+`t3dotgg/tstack` `skills/`. Add another skill by adding a line to `SKILLS` in `skills/sync-skills`:
+repo, the folder that holds skill folders, skill name.
 
 ## Watch
 
