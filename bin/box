@@ -338,7 +338,7 @@ cmd_sync_skills() {
         on "$h" 'cat > ~/.config/systemd/user/sync-skills.timer && systemctl --user daemon-reload && systemctl --user enable -q --now sync-skills.timer' < "$d/sync-skills.timer"
       fi
     fi
-    on "$h" '~/.local/bin/sync-skills' && ok+=($n)
+    on "$h" 'PATH=/opt/homebrew/bin:/usr/local/bin:$PATH ~/.local/bin/sync-skills' && ok+=($n)
   done
   TARGET=""
   say "skills synced on ${(j:, :)ok:-nothing}"
