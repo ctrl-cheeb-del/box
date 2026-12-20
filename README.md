@@ -12,7 +12,7 @@ box run [machine] <cmd>       one command
 box logs [machine] [unit]     follow a user unit's journal (default t3code; T3's log file on macOS)
 box update [machine|all]      apt (Ubuntu) + t3/claude/codex/bun updates; the Mac gets this repo and heavy-check only
 box reboot [machine]          reboot, wait, show status
-box threads search <query>    search T3 threads on every reachable machine
+box threads search <query>    search T3 threads on every reachable machine, plus everything hist saved
 box sync-memory               two-way sync of revnu2 Claude memories with every machine
 box sync-skills               install bot-loop, catch-up and Art's global agent rules on every machine (also hourly)
 box usage                     5-hour and weekly use per Claude account, and when each resets
