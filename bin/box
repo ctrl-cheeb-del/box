@@ -451,6 +451,16 @@ PY
       && (( searched += 1 )) || failed=1
   done
   TARGET=""
+  # hist (revnu-app/hist) keeps every machine's and teammate's conversations, deleted threads included.
+  if (( $+commands[hist] )); then
+    hist search --json --limit 20 -- "$query" 2>/dev/null | python3 -c '
+import json, sys
+for h in json.load(sys.stdin).get("hits", []):
+    print("\t".join(("saved:" + h["person"] + "/" + h["machine"], h.get("t3_thread") or h["key"],
+                     json.dumps(h.get("title") or "", ensure_ascii=False),
+                     json.dumps(" ".join(h["snippets"][0].split())[:200], ensure_ascii=False))))
+' 2>/dev/null && (( searched += 1 ))
+  fi
   (( searched )) || { say 'no machine could be searched'; return 1; }
   return $failed
 }
