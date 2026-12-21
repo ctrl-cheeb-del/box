@@ -53,7 +53,7 @@ box run <cmd>       one command on the box, e.g. box run 'df -h'
 box logs [unit]     follow t3code / cliproxyapi / gnome-remote-desktop logs
 box claude-login    add or re-auth a Claude account in the proxy
 box update          apt upgrade + t3/claude/codex/bun updates
-box threads search <query>  T3 titles/messages and linked Claude transcripts on every reachable machine
+box threads search [--live] <query>  saved history (hist); --live adds T3 titles/messages on every machine
 box sync-memory     two-way sync of revnu2 Claude memories (newer file wins)
 box sync-skills     global bot-loop skill = revnu2 main, on every machine (hourly timer too)
 box reboot          reboot, wait, show status
@@ -259,7 +259,11 @@ only the deleted-thread rule applies. Preview: `reap-merged-worktrees --dry-run 
 
 ## Finding a thread across machines
 
-`box threads search boat.dev` searches every reachable machine, including this one. Results show
+`box threads search boat.dev` answers from hist's saved history first: every machine's and teammate's
+conversations, deleted threads included, in under a second. It asks the machines live only when saved
+history has no hit (it lags the last few minutes) or with `--live`, which takes a minute or more.
+
+`box threads search --live boat.dev` searches every reachable machine, including this one. Results show
 machine, T3 thread ID, title and a matching snippet (one row per thread). Queries are literal,
 case-insensitive substrings; quote multi-word queries. Unreachable machines are reported and skipped.
 It reads `~/.t3/userdata/statev2.sqlite` (`T3CODE_HOME` overrides `~/.t3`) through Python's sqlite3 module

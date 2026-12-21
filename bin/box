@@ -346,9 +346,33 @@ cmd_sync_skills() {
 
 # Search locally and over SSH. Only base64 data enters the remote shell command; both Python
 # source and query are decoded by python3 -c, so quotes/metacharacters stay literal.
+# hist (revnu-app/hist) keeps every machine's and teammate's conversations, deleted threads included,
+# in one index that answers in under a second. Prints its hits; fails when there are none or no hist.
+saved_threads() {
+  (( $+commands[hist] )) || return 1
+  hist search --json --limit 20 -- "$1" 2>/dev/null | python3 -c '
+import json, sys
+hits = json.load(sys.stdin).get("hits", [])
+for h in hits:
+    print("\t".join(("saved:" + h["person"] + "/" + h["machine"], h.get("t3_thread") or h["key"],
+                     json.dumps(h.get("title") or "", ensure_ascii=False),
+                     json.dumps(" ".join(h["snippets"][0].split())[:200], ensure_ascii=False))))
+sys.exit(0 if hits else 1)
+' 2>/dev/null
+}
+
 cmd_threads() {
-  [[ $1 == search && -n ${2//[[:space:]]/} ]] || { say 'usage: box threads search <query>'; return 1; }
-  shift
+  local live=0
+  [[ $1 == search ]] && shift || { say 'usage: box threads search [--live] <query>'; return 1; }
+  [[ $1 == --live ]] && { live=1; shift; }
+  [[ -n ${*//[[:space:]]/} ]] || { say 'usage: box threads search [--live] <query>'; return 1; }
+  # Saved history answers in a second; asking every machine live takes minutes. Go live only when
+  # asked, or when saved history has nothing (it lags the last few minutes).
+  if (( ! live )); then
+    printf 'MACHINE\tTHREAD ID\tTITLE\tSNIPPET\n'
+    saved_threads "$*" && return 0
+    say 'nothing in saved history; asking every machine live'
+  fi
   local query="$*" encoded source n h
   encoded=$(printf %s "$query" | base64 | tr -d '\n')
   source=$(cat <<'PY' | base64 | tr -d '\n'
@@ -443,7 +467,7 @@ for tid in sorted(matches, key=lambda tid: (threads[tid].casefold(), tid)):
                      json.dumps(matches[tid], ensure_ascii=False))))
 PY
   )
-  printf 'MACHINE\tTHREAD ID\tTITLE\tSNIPPET\n'
+  (( live )) && printf 'MACHINE\tTHREAD ID\tTITLE\tSNIPPET\n'
   local failed=0 searched=0
   for n in $FLEET; do
     TARGET=$n; h=$(resolve 2>/dev/null) || { say 'unreachable, skipped'; continue; }
@@ -451,16 +475,6 @@ PY
       && (( searched += 1 )) || failed=1
   done
   TARGET=""
-  # hist (revnu-app/hist) keeps every machine's and teammate's conversations, deleted threads included.
-  if (( $+commands[hist] )); then
-    hist search --json --limit 20 -- "$query" 2>/dev/null | python3 -c '
-import json, sys
-for h in json.load(sys.stdin).get("hits", []):
-    print("\t".join(("saved:" + h["person"] + "/" + h["machine"], h.get("t3_thread") or h["key"],
-                     json.dumps(h.get("title") or "", ensure_ascii=False),
-                     json.dumps(" ".join(h["snippets"][0].split())[:200], ensure_ascii=False))))
-' 2>/dev/null && (( searched += 1 ))
-  fi
   (( searched )) || { say 'no machine could be searched'; return 1; }
   return $failed
 }
@@ -512,7 +526,8 @@ Commands ([machine] defaults to $(machine_with_role default); "all" means every 
   box update [machine|all]      update Ubuntu (not macOS), T3 Code, Claude Code, Codex, bun, and this CLI;
                                 on the Mac, only this CLI and heavy-check
   box reboot [machine]          reboot and wait until it's back (kills its running agent threads)
-  box threads search <query>    search T3 titles, messages and Claude transcripts on every machine
+  box threads search [--live] <query>  search saved history (every machine, teammates, deleted threads);
+                                --live also asks every machine for T3 titles and messages right now
   box sync-memory               two-way sync of revnu2 Claude memories with every machine
   box sync-skills               install the global skills (bot-loop, catch-up) on every machine (also runs hourly)
   box usage                     5-hour and weekly use per Claude account

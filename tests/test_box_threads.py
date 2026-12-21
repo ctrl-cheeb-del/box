@@ -52,6 +52,7 @@ class ThreadSearchTest(unittest.TestCase):
         for name, script in {
             "nc": "#!/bin/sh\nexit 0\n",
             "ssh": '#!/bin/sh\nshift 4\nexec bash -c "$*"\n',
+            "hist": '#!/bin/sh\necho \'{"hits": []}\'\n',
         }.items():
             p = mockbin / name
             p.write_text(script)
@@ -91,6 +92,20 @@ class ThreadSearchTest(unittest.TestCase):
         result = self.search("anything")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unreachable, skipped", result.stderr)
+
+    def test_saved_history_answers_without_asking_machines(self):
+        # main path: hist hits come back at once; machines are asked live only with --live
+        (self.home / "bin/hist").write_text('#!/bin/sh\necho \'{"hits": [{"person": "george", "machine": "pro", '
+                                            '"key": "george/pro/claude/s1", "t3_thread": "t1", "title": "Old", '
+                                            '"snippets": ["about boat.dev"]}]}\'\n')
+        (self.home / "bin/nc").write_text("#!/bin/sh\nexit 1\n")
+        result = self.search("boat.dev")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[1].split("\t")[:2], ["saved:george/pro", "t1"])
+        self.assertNotIn("unreachable", result.stderr)
+        live = subprocess.run([str(BOX), "threads", "search", "--live", "boat.dev"], env=self.env,
+                              capture_output=True, text=True, timeout=20)
+        self.assertIn("unreachable, skipped", live.stderr)
 
     def test_empty_query_rejected(self):
         result = self.search("  ")
