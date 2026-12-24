@@ -511,10 +511,17 @@ agent box like jarvis, but on macOS, so launchd instead of systemd and Screen Sh
   heartbeat and reapers) as its child, so everything is attributed to that one fixed path. It holds the grant
   (`kTCCServiceSystemPolicyDocumentsFolder`, allowed 2026-10-28). `com.box.t3-service-wrap` watches the T3 service
   plist and puts box-launch back in front whenever `t3 service install`/`t3 update` rewrites it (tested: wrapped
-  again within 30 s, T3 back up). `t3 service status` then says "needs an update or repair"; that's expected and
-  harmless. Don't rebuild box-launch (`install-macbox` only builds it when missing): a new signature means a new
+  again within 30 s, T3 back up). `t3 service status` then says "needs an update or repair" because of the
+  wrapper; that's expected, but it also hides a really old launcher, so look at "t3 launcher" in `box status air`. Don't rebuild box-launch (`install-macbox` only builds it when missing): a new signature means a new
   prompt. `box status air` shows "t3 wrapped" and "~/Documents" (blocked if the heartbeat's probe hangs).
   `gui-run` jobs run as `/bin/zsh` and have no grant, so don't point them at `~/Documents`.
+- **T3 refused to update (2026-12-24)**: "service launcher can damage the database if an update rolls back". App
+  updates moved the server but the launcher stayed on 0.1.4-nightly.20261028, which can't refresh itself on macOS. Fix,
+  once: pause `com.box.t3-service-wrap`, boot T3 out, copy `statev2.sqlite*` to `~/.t3/backups/`, `t3 update` over SSH,
+  bootstrap the wrap job again. T3 now starts from `~/.t3/runtime/launcher/t3`, a fixed path each update refreshes
+  (box-launch stays in front), and `box update air` ends by restarting T3 so the new launcher is the one running. T3 starts
+  unwrapped for about 10 s during `t3 update`; the ~/Documents prompt that raises used to stay up and block every
+  later read (git timing out in the T3 log), so `t3-service-wrap` now closes it.
 - **revnu2**: the existing full clone at `~/Documents/projects/revnu2`, switched to `main` (the old
   `revnu2-workflows-public` worktree, which held `main`, is now detached at the same commit). Doppler `revnu2/dev`,
   `bun setup` green with bun 1.4.2 (pinned in `.bun-version`; `bun upgrade` overshoots, so install the exact version

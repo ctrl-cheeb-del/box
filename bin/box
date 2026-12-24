@@ -223,6 +223,12 @@ jobs=$(launchctl list | grep -c -E 'com\.box\.(t3-service-wrap|reap-convex-execu
 echo "box jobs    $(ok "$js")"
 [ "$(plutil -extract ProgramArguments.0 raw -o - ~/Library/LaunchAgents/com.t3tools.t3code.service.plist 2>/dev/null)" = "$HOME/.local/libexec/box-launch" ] && w=active || w="not wrapped: ~/Documents prompts return"
 echo "t3 wrapped  $(ok "$w")"
+# T3 updates replace runtime/launcher, but the launcher already running stays old until the service restarts.
+lp=$(pgrep -f "__service-launcher$" | head -1); lf=~/.t3/runtime/launcher/.install-complete
+if [ -z "$lp" ]; then l="not running"
+elif [ ! -f "$lf" ] || [ "$(LC_ALL=C date -j -f "%a %b %d %T %Y" "$(LC_ALL=C ps -o lstart= -p "$lp" | xargs)" +%s)" -lt "$(stat -f %m "$lf")" ]; then l="old, run: box update air"
+else l=active; fi
+echo "t3 launcher $(ok "$l")"
 # The heartbeat probes ~/Documents through box-launch every 30 min; SSH itself is exempt from the prompt.
 grep -qx docs ~/.config/box/alerts 2>/dev/null && d="BLOCKED: click Allow in box desktop" || d=active
 echo "~/Documents $(ok "$d")"
@@ -491,7 +497,9 @@ cmd_update() {
   # macOS box: no apt; Codex is an npm global there, and `t3 update` restarts its own launchd service
   # (com.box.t3-service-wrap then puts box-launch back in front of it). install-macbox refreshes the
   # heartbeat and reapers.
-  has_role $TARGET macbox && { ont "$h" 'git -C ~/Documents/projects/box pull -q --ff-only; t3 update --yes; claude update; npm i -g @openai/codex@latest; bun upgrade; if [ -f "$HOME/.local/share/box/heavy-check-install.json" ]; then python3 ~/Documents/projects/box/bin/install-heavy-checks; fi; ~/Documents/projects/box/mac/install-macbox'; return; }
+  # The last step restarts T3 as on the Linux boxes, so the launcher never outlives an update made
+  # from the T3 app (see docs/machines.md, "macOS box: air").
+  has_role $TARGET macbox && { ont "$h" 'git -C ~/Documents/projects/box pull -q --ff-only; t3 update --yes; claude update; npm i -g @openai/codex@latest; bun upgrade; if [ -f "$HOME/.local/share/box/heavy-check-install.json" ]; then python3 ~/Documents/projects/box/bin/install-heavy-checks; fi; ~/Documents/projects/box/mac/install-macbox; launchctl kickstart -k "gui/$(id -u)/com.t3tools.t3code.service"'; return; }
   ont "$h" 'git -C ~/Documents/projects/box pull -q --ff-only; ~/Documents/projects/box/reapers/install; ~/Documents/projects/box/memory/install; sudo apt-get update -qq && sudo apt-get upgrade -y && sh -lc "t3 update --yes; claude update; codex update; bun upgrade; if [ -f \"\$HOME/.local/share/box/heavy-check-install.json\" ]; then python3 ~/Documents/projects/box/bin/install-heavy-checks; fi" && systemctl --user restart t3code'
 }
 
