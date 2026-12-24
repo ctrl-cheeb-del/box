@@ -10,6 +10,7 @@ LABEL="gui/$(id -u)/com.t3tools.t3code.service"
 [ -f "$P" ] && [ -x "$W" ] || exit 0
 first() { plutil -extract ProgramArguments.0 raw -o - "$P" 2>/dev/null; }
 [ "$(first)" = "$W" ] && exit 0
+REWRITTEN=$(stat -f %m "$P")
 
 # `t3 update` restarts the service itself right after writing the plist; let it finish.
 sleep 10
@@ -20,4 +21,12 @@ for _ in $(seq 30); do
   launchctl bootstrap "gui/$(id -u)" "$P" 2>/dev/null && break
   sleep 2   # bootout returns before the old process has exited
 done
+# T3 ran unwrapped for those seconds, so macOS may have asked about ~/Documents in its name. T3 is gone
+# but its dialog stays, and every later ~/Documents read, box-launch's too, waits behind it. Close it
+# (this grants nothing), but only if the dialog process started after the plist was rewritten.
+u=$(pgrep -x -U "$(id -u)" UserNotificationCenter | head -1)
+if [ -n "$u" ]; then
+  began=$(LC_ALL=C date -j -f '%a %b %d %T %Y' "$(LC_ALL=C ps -o lstart= -p "$u" | xargs)" +%s 2>/dev/null || echo 0)
+  [ "$began" -ge "$REWRITTEN" ] && kill "$u" && echo "$(date '+%F %T') closed the ~/Documents prompt left by unwrapped T3"
+fi
 echo "$(date '+%F %T') T3 service now starts through box-launch ($(plutil -extract ProgramArguments.1 raw -o - "$P"))"
