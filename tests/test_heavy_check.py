@@ -607,6 +607,13 @@ class QueueMetadataTests(unittest.TestCase):
             self.assertIn("past its max wait of 15m00s", old["cancel_reason"])
             self.assertEqual(db.execute("SELECT cancel FROM jobs WHERE id='patient'").fetchone()[0], 0)
 
+    def test_polling_does_not_read_finished_jobs(self):
+        with self.queue.database() as db:
+            for query in ("SELECT * FROM jobs WHERE state IN ('queued','running')",
+                          "SELECT 1 FROM jobs WHERE state='running' AND cwd='/x'"):
+                plan = " ".join(row["detail"] for row in db.execute("EXPLAIN QUERY PLAN " + query))
+                self.assertIn("USING INDEX jobs_state", plan)
+
     def test_dead_worker_of_a_cancelled_queued_job_is_not_restarted(self):
         with self.queue.database() as db:
             db.execute("""INSERT INTO jobs (id,created,cwd,command,state,owner,identity,cancel)
