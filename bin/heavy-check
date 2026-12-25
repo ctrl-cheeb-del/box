@@ -255,6 +255,8 @@ def database():
                                "light": "INTEGER"}.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+            # Every waiter polls each second under the write lock; without this each poll read every job ever run.
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state)")
             yield db
             patiently(lambda: db.execute("COMMIT"))
         except BaseException:
