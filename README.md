@@ -17,6 +17,9 @@ box threads search [--live] <query>  search everything hist saved (every machine
 box sync-memory               two-way sync of revnu2 Claude memories with every machine
 box sync-skills               install bot-loop, catch-up and Art's global agent rules on every machine (also hourly)
 box usage                     5-hour and weekly use per Claude account, and when each resets
+box cyber on|off|status       switch the cyber (CVP) API key on or off, with a "Claude Cyber" entry in T3's model picker
+box cyber [machine] [args]    while on: a Claude Code session on that key; everything else stays on the proxy
+box cyber key                 save a new cyber key
 box proxy | claude-login      CLIProxyAPI dashboard / add a Claude account (on the proxy machine)
 ```
 

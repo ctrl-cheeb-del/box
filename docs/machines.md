@@ -52,6 +52,7 @@ box status          health check of every service
 box run <cmd>       one command on the box, e.g. box run 'df -h'
 box logs [unit]     follow t3code / cliproxyapi / gnome-remote-desktop logs
 box claude-login    add or re-auth a Claude account in the proxy
+box cyber on|off|status   cyber (CVP) API key switch; `box cyber [machine]` opens a session, `box cyber key` saves a key
 box update          apt upgrade + t3/claude/codex/bun updates
 box threads search [--live] <query>  saved history (hist); --live adds T3 titles/messages on every machine
 box sync-memory     two-way sync of revnu2 Claude memories (newer file wins)
@@ -98,6 +99,7 @@ Claude Code on the box talks to the proxy via `~/.claude/settings.json`
 |---|---|
 | Claude accounts (revnu.com, vinta.app, freebrey.com) | box: `~/.cli-proxy-api/claude-*.json`. Do not copy these between machines: the proxy refreshes tokens and two machines refreshing one token log each other out. Re-auth with `box claude-login` |
 | Proxy management key | box and Mac: `~/.cli-proxy-api/management-key` (same key on both) |
+| Cyber (CVP Defense) API key | Mac Keychain item `claude-cyber-api-key`, set with `box cyber key`. Replace every 7 days; Anthropic stops allowing keys on this tier after 2027-02-28. Never stored on the boxes: `box cyber <machine>` puts it in a RAM-backed file for that session. `box cyber on` adds the "Claude Cyber" provider to the Mac's T3 (`~/.t3/userdata/settings.json`, runs `~/.local/share/box/claude-cyber`); `off` disables it and open sessions lose the key within a minute |
 | Proxy config | box: `~/.config/cliproxyapi/config.yaml`; Mac: `/opt/homebrew/etc/cliproxyapi.conf` |
 | GitHub | box: `gh auth` (ctrl-cheeb-del) |
 | Doppler | box: `doppler login` (Art) |
