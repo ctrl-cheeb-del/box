@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+"""Claude Code straight to Anthropic with the Cyber Verification Program key, for this process only.
+
+~/.claude/settings.json (CLIProxyAPI) is left alone: a --settings value outranks it. Any --settings the
+caller passed is merged in, because T3 Code passes its own and Claude keeps only one.
+The key stays in the macOS Keychain; Claude reads it through apiKeyHelper, so it is never in argv or env.
+The helper is this script (--box-key) and gives the key out only while `box cyber` is on. Claude asks again
+every minute (in the background, so one more message can get through), so `box cyber off` also stops sessions
+that are already open; they never fall back to the proxy.
+`claude-cyber --box-print-settings` prints the override (no key in it).
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+ITEM = "claude-cyber-api-key"
+SWITCH = os.path.expanduser("~/.config/agentbox/cyber-on")
+OVERRIDE = {
+    "env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com", "CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "60000"},
+    "apiKeyHelper": f"{shlex.quote(os.path.abspath(__file__))} --box-key",
+    # The reminder at the bottom of a terminal session.
+    "statusLine": {"type": "command", "command": "printf '\\033[1;31mCYBER\\033[0m paid API key, not the proxy'"},
+}
+# Any of these would beat apiKeyHelper or send the session somewhere else.
+DROP = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
+def die(message):
+    sys.exit(f"claude-cyber: {message}")
+
+
+def load(value):
+    try:
+        if not value.lstrip().startswith("{"):
+            with open(os.path.expanduser(value)) as f:
+                value = f.read()
+        settings = json.loads(value)
+        if not isinstance(settings, dict) or not isinstance(settings.get("env", {}), dict):
+            raise ValueError("not a settings object")
+        return settings
+    except (OSError, ValueError) as e:
+        die(f"can't read --settings: {e}")
+
+
+def merge(args):
+    """Return (settings, args without --settings), with the override winning."""
+    settings, rest, i = {}, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            rest += args[i:]
+            break
+        if arg == "--settings":
+            i += 1
+            if i == len(args):
+                die("--settings needs a value")
+            settings.update(load(args[i]))
+        elif arg.startswith("--settings="):
+            settings.update(load(arg.split("=", 1)[1]))
+        else:
+            rest.append(arg)
+        i += 1
+    env = {k: v for k, v in settings.get("env", {}).items() if k not in DROP}
+    return {**settings, **OVERRIDE, "env": {**env, **OVERRIDE["env"]}}, rest
+
+
+def require_on():
+    if not os.path.exists(SWITCH):
+        die("cyber is off. Turn it on with `box cyber on`.")
+
+
+def main():
+    if sys.argv[1:] == ["--box-key"]:
+        if not os.path.exists(SWITCH):
+            # Not an error: when the helper fails, Claude keeps using the last key it got.
+            print("cyber-is-off")
+            return
+        sys.exit(subprocess.run(["/usr/bin/security", "find-generic-password", "-s", ITEM, "-w"]).returncode)
+    settings, args = merge(sys.argv[1:])
+    if args == ["--box-print-settings"]:
+        print(json.dumps(settings))
+        return
+    if args not in (["--version"], ["-v"]):
+        require_on()
+    env = {k: v for k, v in os.environ.items() if k not in DROP}
+    claude = os.path.expanduser("~/.local/bin/claude")
+    os.execve(claude, [claude, "--settings", json.dumps(settings), *args], env)
+
+
+main()

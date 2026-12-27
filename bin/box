@@ -15,6 +15,7 @@ if [[ ${0:A} == */bin/box && -r ${0:A:h}/../machines ]]; then
   mkdir -p "$SHADOW"
   cmp -s "${0:A}" "$SHADOW/box" || cp "${0:A}" "$SHADOW/box"
   cmp -s "${0:A:h}/../machines" "$SHADOW/machines" || cp "${0:A:h}/../machines" "$SHADOW/machines"
+  cmp -s "${0:A:h}/claude-cyber" "$SHADOW/claude-cyber" || cp -p "${0:A:h}/claude-cyber" "$SHADOW/claude-cyber"
 fi
 TS="/usr/local/bin/tailscale"
 [[ $OSTYPE == darwin* ]] && ON_MAC=1 || ON_MAC=0
@@ -309,6 +310,108 @@ cmd_claude_login() {
   ssh -t -L 54545:localhost:54545 "$USER_NAME@$h" '~/.local/bin/cliproxyapi -config ~/.config/cliproxyapi/config.yaml -claude-login -no-browser'
 }
 
+# Claude Code straight to Anthropic with the Cyber Verification Program key; everything else stays on the proxy.
+# The key lives only in this Mac's Keychain. For a box it goes over SSH into a RAM-backed file for that one session.
+CYBER_ITEM=claude-cyber-api-key
+CYBER_STAMP="$CONF_DIR/cyber-key-saved"
+CYBER_SWITCH="$CONF_DIR/cyber-on"          # exists while cyber is on; bin/claude-cyber checks it
+CYBER_REMOTE="$CONF_DIR/cyber-sessions"    # one file per session open on another machine: "<machine> <key folder>"
+T3_SETTINGS="$HOME/.t3/userdata/settings.json"
+
+# T3 Code reads settings.json live, so its "Claude Cyber" entry comes and goes without a restart. Off disables
+# the entry instead of removing it, so threads that used it keep their history.
+cyber_t3() {
+  [[ -f $T3_SETTINGS ]] || return 0
+  [[ $1 == false && $(jq '.providerInstances.claudeCyber != null' "$T3_SETTINGS") == false ]] && return 0
+  local tmp="$T3_SETTINGS.box-cyber.$$"
+  jq --argjson on $1 --arg bin "$SHADOW/claude-cyber" '.providerInstances.claudeCyber = ((.providerInstances.claudeCyber // {}) * {
+      driver: "claudeAgent", displayName: "Claude Cyber", accentColor: "#dc2626", enabled: $on,
+      config: {binaryPath: $bin, customModels: ["claude-mythos-5-2"]}})' "$T3_SETTINGS" > "$tmp" \
+    && [[ -s $tmp ]] && mv "$tmp" "$T3_SETTINGS" && return
+  rm -f "$tmp"; say "couldn't update T3's settings, so its picker is unchanged"; return 1
+}
+
+cmd_cyber_on() {
+  security find-generic-password -s $CYBER_ITEM >/dev/null 2>&1 || { say "no cyber key saved yet: \`box cyber key\`"; return 1; }
+  mkdir -p "$CONF_DIR"; touch "$CYBER_SWITCH"
+  cyber_t3 true; cmd_cyber_status
+}
+
+cmd_cyber_off() {
+  rm -f "$CYBER_SWITCH"
+  cyber_t3 false
+  # Sessions on other machines read the key from a file there, so take it away.
+  local f m dir rc=0
+  for f in "$CYBER_REMOTE"/*(N); do
+    read -r m dir < "$f"
+    if is_machine "$m" && [[ $dir == /*/claude-cyber.* ]] && TARGET=$m run "rm -rf '$dir'"; then rm -f "$f"
+    else say "couldn't reach $m to end the session there; close it by hand"; rc=1; fi
+  done
+  cmd_cyber_status
+  return $rc
+}
+
+cmd_cyber_status() {
+  local saved=0 key="none saved: box cyber key" t3="not in the picker" n
+  if security find-generic-password -s $CYBER_ITEM >/dev/null 2>&1; then
+    [[ -r $CYBER_STAMP ]] && saved=$(<"$CYBER_STAMP")
+    key="saved $(( ($(date +%s) - saved) / 86400 )) days ago, replace it by day 7"
+  fi
+  [[ -f $T3_SETTINGS && $(jq '.providerInstances.claudeCyber.enabled == true' "$T3_SETTINGS") == true ]] && t3='"Claude Cyber" is in the picker'
+  n=$(ps -axo command= | grep -c '^[^ ]*claude --settings .*[-]-box-key')
+  local -a remote=("$CYBER_REMOTE"/*(N))
+  if [[ -e $CYBER_SWITCH ]]; then print -P "cyber       %F{red}ON%f  (turn off: box cyber off)"
+  else print -P "cyber       %F{green}off%f (turn on: box cyber on)"; fi
+  echo "key         $key"
+  echo "t3 code     $t3"
+  echo "open now    $n here, $#remote on other machines"
+  [[ ! -e $CYBER_SWITCH ]] && (( n + $#remote )) && echo "            cut off after about a minute (one more message may get through); they don't move to the proxy"
+  return 0
+}
+
+cmd_cyber_key() {
+  local key
+  if [[ -t 0 ]]; then read -rs "key?Paste the cyber API key (hidden): "; echo; else read -r key; fi
+  [[ $key == sk-ant-* && $key != *[^A-Za-z0-9_-]* ]] || { say "that isn't an Anthropic API key, nothing saved"; return 1; }
+  # `security -i` takes the command on stdin, so the key never shows in the process list.
+  print -r -- "add-generic-password -U -a $USER_NAME -s $CYBER_ITEM -w $key" | security -i >/dev/null 2>&1
+  [[ $(security find-generic-password -s $CYBER_ITEM -w 2>/dev/null) == "$key" ]] || { say "couldn't save the key to the Keychain"; return 1; }
+  mkdir -p "$CONF_DIR"; date +%s > "$CYBER_STAMP"
+  say "key saved. It has to be replaced within 7 days: \`box cyber key\` again"
+}
+
+cmd_cyber() {
+  (( ON_MAC )) || { TARGET=$SELF; say "the cyber key lives on the Mac: run \`box cyber $SELF\` there"; return 1; }
+  case $1 in
+    key|on|off|status) cmd_cyber_$1; return ;;
+  esac
+  has_role $TARGET windows && { say "is a Windows PC; no Claude there"; return 1; }
+  [[ -e $CYBER_SWITCH ]] || { say "cyber is off. Turn it on with \`box cyber on\`"; return 1; }
+  local saved=0; [[ -r $CYBER_STAMP ]] && saved=$(<"$CYBER_STAMP")
+  (( $(date +%s) - saved >= 6 * 86400 )) && say "the cyber key is 6+ days old and expires at 7: make a new one, then \`box cyber key\`"
+  # Mythos unless a model is named.
+  local -a opts=("$@")
+  [[ -z ${(M)opts:#--model(|=*)} ]] && opts=(--model claude-mythos-5-2 "${opts[@]}")
+  say "cyber mode: billed per token to the API, not the subscription. Exit Claude to go back"
+  local wrapper="$BOX_REPO/bin/claude-cyber"
+  [[ $TARGET == $SELF ]] && { "$wrapper" "${opts[@]}"; return; }
+
+  local h dir settings; h=$(resolve) || return 1
+  dir=$(security find-generic-password -s $CYBER_ITEM -w | on "$h" 'umask 077; d=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/claude-cyber.XXXXXX") && cat > "$d/key" && echo "$d"') \
+    && [[ $dir == /*/claude-cyber.* ]] || { say "couldn't hand the key to $TARGET"; return 1; }
+  settings=$("$wrapper" --box-print-settings | jq -c --arg h "cat '$dir/key' 2>/dev/null || echo cyber-is-off" '.apiKeyHelper = $h')
+  mkdir -p "$CYBER_REMOTE"; echo "$TARGET $dir" > "$CYBER_REMOTE/$$"
+  # Same project folder as here when the box has it. The trap also fires when the connection drops.
+  local rel=""; [[ $PWD == $HOME/Documents/projects/* ]] && rel=${${PWD#$HOME/Documents/projects/}%%/*}
+  local script="trap 'rm -rf $dir' EXIT; trap 'exit 129' HUP TERM; cd ~/Documents/projects/${(q)rel} 2>/dev/null || cd
+unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN
+~/.local/bin/claude --settings ${(qq)settings} ${(j: :)${(@qq)opts}}"
+  ont "$h" "bash -lc ${(qq)script}"
+  local rc=$?
+  on "$h" "rm -rf $dir" 2>/dev/null && rm -f "$CYBER_REMOTE/$$"
+  return $rc
+}
+
 # Two-way sync of revnu2's Claude memories with every reachable machine; the newer copy of each file wins.
 cmd_sync_memory() {
   local n h r synced=() mine="$HOME/$(memory_dir $SELF)"
@@ -540,6 +643,10 @@ Commands ([machine] defaults to $(machine_with_role default); "all" means every 
   box sync-skills               install the global skills (bot-loop, catch-up) on every machine (also runs hourly)
   box usage                     5-hour and weekly use per Claude account
   box claude-login              add or re-auth a Claude account in the proxy (needs Art in a browser)
+  box cyber on | off | status   switch the cyber API key on or off, "Claude Cyber" in T3's picker included (Mac only);
+                                everything else always stays on the proxy
+  box cyber [machine] [args]    while on: a Claude Code session on it (Mythos), here unless a machine is named
+  box cyber key                 save a new cyber key
   box desktop [machine]         a box's desktop (RDP, or Screen Sharing on air), or the Windows PC's screen (Mac only)
   box proxy | proxy-close       CLIProxyAPI dashboard (Mac only)
 
@@ -555,6 +662,7 @@ ALL=0
 if [[ -z $TARGET ]] && is_machine "${args[1]}"; then TARGET=${args[1]}; args=("${args[@]:1}")
 elif [[ -z $TARGET && ${args[1]} == all ]]; then ALL=1; args=("${args[@]:1}"); fi
 case $cmd in proxy|p|proxy-close|claude-login|usage|u) TARGET=${TARGET:-$(machine_with_role proxy)} ;; esac
+[[ $cmd == cyber ]] && TARGET=${TARGET:-$SELF}
 TARGET=${TARGET:-$(machine_with_role default)}
 
 each() { if (( ALL )); then for TARGET in $FLEET; do "$@"; echo; done; else "$@"; fi; }
@@ -569,6 +677,7 @@ case $cmd in
   run) run "${args[@]}" ;;
   logs|l) cmd_logs "${args[1]}" ;;
   claude-login) cmd_claude_login ;;
+  cyber) cmd_cyber "${args[@]}" ;;
   usage|u) cmd_usage ;;
   update) each cmd_update ;;
   threads) cmd_threads "${args[@]}" ;;
