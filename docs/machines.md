@@ -391,6 +391,16 @@ login), then rerun `memory/install`.
 
 ## Second box: jarvis (2026-10-02)
 
+**Reinstalled with t3os 0.0.9 on 2026-12-31** (Ubuntu 26.04 Server, no GNOME or remote desktop, XFS `/home`). The notes
+below that mention GNOME, RDP, the keyring or `t3code-watchdog` describe the old install. What differs now:
+- Tailscale `100.113.160.102`. T3 kept its threads and environment ID.
+- Wi-Fi: t3os joined the slow 2.4 GHz band. `/etc/netplan/61-t3os-wifi.yaml` pins 5 GHz, `62-wifi-country.yaml` sets GB.
+- t3os ships its own `bun`/`node` shims (vite-plus), which bypass the heavy-check queue. `.profile` and `.bashrc` put
+  `~/.bun/bin` and `~/.local/bin` first, and `~/.local/bin/node` is apt's Node 22, which Convex needs.
+- Added by hand, because no installer here does it: `systemd-oomd`, zram, `99-box-autorecover.conf`,
+  `battery-limit.service`, `app-t3code-agents.slice.d/memory.conf`, `hist-sync.timer`.
+- Agents get private screens (`t3os-space list`). `box desktop jarvis` opens the shared screen, `box desktop jarvis <n>` one agent's.
+
 Dell Precision 5550 laptop (12 threads, 30 GB, 937 GB), Ubuntu 26.04, user `art`, `ssh jarvis` (home network
 `jarvis.local` first, then Tailscale; Wi-Fi only). T3 Connect environment "jarvis".
 - Always-on: sleep masked, `HandleLidSwitch*=ignore` in `/etc/systemd/logind.conf.d/lid.conf`, GNOME idle off,
@@ -412,7 +422,7 @@ Dell Precision 5550 laptop (12 threads, 30 GB, 937 GB), Ubuntu 26.04, user `art`
   identity set, codex/convex/vercel/wrangler/pnpm/uv installed and logged in (Convex device "jarvis"). revnu2 added as
   a T3 project via `t3 project add`. Prod reads (`bun errors --prod`, `bun ops creators --prod`) verified.
   Still per-machine: OAuth MCPs (revnu, linear, slack, vercel, cloudflare, replicate) via `/mcp` at jarvis's desktop.
-- 2026-10-02: Tailscale on jarvis (`100.123.203.103`, exit node advertised, forwarding in `/etc/sysctl.d/99-tailscale.conf`).
+- 2026-10-02: Tailscale on jarvis (`100.123.203.103` until the reinstall, exit node advertised, forwarding in `/etc/sysctl.d/99-tailscale.conf`).
   Claude on jarvis now uses skynet's proxy by Tailscale IP (`http://100.85.99.101:24873`), so it works away from home.
   `box ... jarvis` falls back to Tailscale. Remote desktop on jarvis: same Keychain password (`agentbox-rdp`). RAM: 2x16 GB DDR4 SODIMM, max 64 GB.
 - 2026-10-15 outage (12:01-13:29): ~a dozen revnu2 threads each ran `tsc -b` (0.6-2.5 GB apiece) at once, filling
