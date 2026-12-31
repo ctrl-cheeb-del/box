@@ -121,6 +121,7 @@ cmd_desktop() {
     local h; h=$(resolve 5900) || return 1
     open "vnc://${M_USER[$TARGET]}@$h"; say "opening Screen Sharing"; return
   fi
+  has_role $TARGET t3os && { cmd_desktop_t3os "$1"; return; }
   [[ $1 == --windows-app ]] && { cmd_desktop_windows_app; return; }
   local h pw user=${M_USER[$TARGET]} item=agentbox-rdp
   has_role $TARGET windows && item=box-rdp-$TARGET
@@ -134,6 +135,25 @@ cmd_desktop() {
     +auto-reconnect /auto-reconnect-max-retries:50 /log-level:ERROR \
     >"$CONF_DIR/freerdp-$TARGET.log" 2>&1 &!
   say "opening desktop (FreeRDP); log: $CONF_DIR/freerdp-$TARGET.log"
+}
+
+# t3os has no GNOME. Its shared screen is VNC display :99 (port 5999), and each agent's private screen has its
+# own port (`t3os-space list`). VNC listens only on the box itself, so go through SSH, which also works
+# at home without Tailscale. The password was made on the Mac that set the box up.
+cmd_desktop_t3os() {
+  local h port=5999 row pwfile="$HOME/.config/t3os/vnc-password"
+  h=$(resolve) || return 1
+  [[ -r $pwfile ]] || { say "no VNC password at $pwfile (made by t3os stick/desktop.sh)"; return 1; }
+  if [[ -n $1 ]]; then
+    row=$(on "$h" 't3os-space list' | awk -F'\t' -v n="${1#:}" '$1 == n || $2 == ":" n {print $3; exit}')
+    [[ -n $row ]] || { say "no agent screen $1. Open ones:"; on "$h" 't3os-space list' >&2; return 1; }
+    port=$row
+  fi
+  local lport=$((port + 10000))
+  reachable 127.0.0.1 $lport 1 || ssh -f -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
+    -L "127.0.0.1:$lport:127.0.0.1:$port" "${M_USER[$TARGET]}@$h" || return 1
+  open "vnc://:$(<$pwfile)@127.0.0.1:$lport"
+  say "opening its screen (Screen Sharing). One agent's own screen: box desktop $TARGET <number from t3os-space list>"
 }
 
 cmd_desktop_windows_app() {
@@ -257,6 +277,7 @@ else
 fi
 systemctl list-unit-files tailscaled.service >/dev/null 2>&1 && echo "tailscale   $(ok $(systemctl is-active tailscaled))"
 systemctl --user list-unit-files gnome-remote-desktop.service 2>/dev/null | grep -q enabled && echo "remote desk $(ok $(systemctl --user is-active gnome-remote-desktop))"
+systemctl --user list-unit-files t3os-display.service 2>/dev/null | grep -q enabled && echo "screen      $(ok $(systemctl --user is-active t3os-display))"
 [ -d /sys/class/power_supply/BAT0 ] && echo "battery     $(cat /sys/class/power_supply/BAT0/capacity)% $(cat /sys/class/power_supply/BAT0/status) (cap $(cat /sys/class/power_supply/BAT0/charge_control_end_threshold)%)"
 echo "t3 connect  $(sh -lc 't3 connect status 2>/dev/null' | grep -E 'Exposure' | sed 's/.*: //')"
 # T3's Chrome has its own AppArmor profile; the Playwright profile does not cover it.
@@ -272,7 +293,7 @@ if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)"
 fi
 echo "memory      $(free -h | awk '/Mem/{print $3" used / "$2} /Swap/{print "(swap "$3" / "$2")"}' | paste -sd' ')"
 command -v sensors >/dev/null && echo "cpu temp    $(sensors 2>/dev/null | awk '/^Package id 0:/{print $4; exit}')"
-echo "disk        $(df -h / | awk 'NR==2{print $3" used / "$2}')"
+echo "disk        $(df -h ~ | awk 'NR==2{print $3" used / "$2}')"
 EOF
 }
 
@@ -612,6 +633,7 @@ describe() {
   elif has_role $1 windows; then echo "Art's Windows PC; SSH only when it's on, no T3 or agents, skipped by \"all\" and syncs"
   elif has_role $1 proxy; then echo "agent box (Ubuntu), the default; holds the Claude accounts (CLIProxyAPI)"
   elif has_role $1 macbox; then echo "agent box (macOS); Claude goes through skynet's proxy"
+  elif has_role $1 t3os; then echo "agent box (t3os, Ubuntu without GNOME); Claude goes through skynet's proxy"
   else echo "agent box (Ubuntu); Claude goes through skynet's proxy"; fi
 }
 
@@ -647,7 +669,7 @@ Commands ([machine] defaults to $(machine_with_role default); "all" means every 
                                 everything else always stays on the proxy
   box cyber [machine] [args]    while on: a Claude Code session on it (Mythos), here unless a machine is named
   box cyber key                 save a new cyber key
-  box desktop [machine]         a box's desktop (RDP, or Screen Sharing on air), or the Windows PC's screen (Mac only)
+  box desktop [machine]         a box's desktop (RDP; Screen Sharing on air and jarvis), or the Windows PC's screen (Mac only)
   box proxy | proxy-close       CLIProxyAPI dashboard (Mac only)
 
 Machines are listed in ${MACHINES_FILE:A}. Full notes: ${MACHINES_FILE:A:h}/docs/machines.md

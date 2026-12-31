@@ -399,7 +399,7 @@ below that mention GNOME, RDP, the keyring or `t3code-watchdog` describe the old
   `~/.bun/bin` and `~/.local/bin` first, and `~/.local/bin/node` is apt's Node 22, which Convex needs.
 - Added by hand, because no installer here does it: `systemd-oomd`, zram, `99-box-autorecover.conf`,
   `battery-limit.service`, `app-t3code-agents.slice.d/memory.conf`, `hist-sync.timer`.
-- Agents get private screens (`t3os-space list`, watch at `vnc://jarvis:5999`).
+- Agents get private screens (`t3os-space list`). `box desktop jarvis` opens the shared screen, `box desktop jarvis <n>` one agent's.
 
 Dell Precision 5550 laptop (12 threads, 30 GB, 937 GB), Ubuntu 26.04, user `art`, `ssh jarvis` (home network
 `jarvis.local` first, then Tailscale; Wi-Fi only). T3 Connect environment "jarvis".
