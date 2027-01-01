@@ -1,0 +1,8 @@
+name = "linear-relay"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+account_id = "098879a2614744112abb9870faf9ea38"
+workers_dev = true
+
+[observability]
+enabled = true
