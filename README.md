@@ -37,6 +37,7 @@ box proxy | claude-login      CLIProxyAPI dashboard / add a Claude account (on t
 | `bin/heavy-check`, `bin/install-heavy-checks` | `heavy-check run/submit/status/logs`; `cancel [JOB_ID / --id JOB_ID / --pid PID]` targets this cwd; [Linux/macOS install and usage](docs/heavy-checks.md) |
 | `heartbeat/` | every 30 min each box posts "alive" to ntfy and alerts if a peer goes quiet or it's unhealthy |
 | `watch/` | babysits a few revnu creators every 3 hours and opens a T3 thread per problem (skynet) |
+| `linear-relay/` | Cloudflare worker: one Linear webhook that tells every machine about a new agent bug report |
 | `skills/` | `sync-skills`: the global `bot-loop` skill (from revnu2 main) and `agents/AGENTS.md` (as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`) on every machine, hourly |
 | `dream/`, `bin/dream` | nightly proposals for the rules Art's agents load, from what he told them that day; nothing applies until he approves ([docs/dream.md](docs/dream.md)) |
 | `agents/AGENTS.md` | Art's global agent rules, loaded by every agent on every machine; edited only through `dream approve` PRs |
